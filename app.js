@@ -1,6 +1,7 @@
 (function () {
   "use strict";
 
+  const M = window.FoodModel;
   const LS_CONFIG = "food_pwa_config_v1";
   const LS_STATE = "food_pwa_state_v1";
   const LS_SHA = "food_pwa_sha_v1";
@@ -13,6 +14,9 @@
   const ICON_MINUS = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14"/></svg>`;
   const ICON_PLUS = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`;
   const ICON_X = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>`;
+  const ICON_UP = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg>`;
+  const ICON_DOWN = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>`;
+  const ICON_TRASH = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/></svg>`;
 
   const $ = (id) => document.getElementById(id);
 
@@ -20,6 +24,7 @@
   let state = null;
   let fileSha = null;
   let activeTab = "today";
+  let editMode = false;
   let selectedDate = toIsoDate(new Date());
   let shopFilter = "all"; // all | buy
   let cookExpanded = false;
@@ -37,35 +42,6 @@
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#39;");
-  }
-
-  function normalizeRepoInput(rawOwner, rawRepo) {
-    let owner = String(rawOwner || "").trim().replace(/\s+/g, "");
-    let repo = String(rawRepo || "").trim().replace(/\s+/g, "");
-
-    const parseSlug = (val) => {
-      const m = val.match(/github\.com\/([^/?#]+)\/([^/?#]+)/i);
-      if (m) return { owner: m[1], repo: m[2].replace(/\.git$/i, "") };
-      const parts = val.replace(/^\/+|\/+$/g, "").split("/");
-      if (parts.length === 2 && parts[0] && parts[1]) {
-        return { owner: parts[0], repo: parts[1].replace(/\.git$/i, "") };
-      }
-      return null;
-    };
-
-    const fromOwner = parseSlug(owner);
-    const fromRepo = parseSlug(repo);
-    if (fromOwner) {
-      owner = fromOwner.owner;
-      if (!repo || repo === rawOwner.trim() || fromRepo) repo = fromOwner.repo;
-    } else if (fromRepo) {
-      owner = fromRepo.owner;
-      repo = fromRepo.repo;
-    }
-
-    owner = owner.replace(/^@/, "");
-    repo = repo.replace(/\.git$/i, "");
-    return { owner, repo };
   }
 
   function toIsoDate(date) {
@@ -121,6 +97,10 @@
     return new TextDecoder("utf-8").decode(bytes);
   }
 
+  function snapshotState() {
+    return JSON.stringify(state);
+  }
+
   function showToast(msg, actionLabel, onAction) {
     const el = $("toast");
     const txt = $("toastText");
@@ -143,6 +123,14 @@
     }, actionLabel ? 4200 : 2600);
   }
 
+  function commitWithUndo(msg, prevSnapshot) {
+    commitChange();
+    showToast(msg, "Отменить", () => {
+      state = M.migrateState(JSON.parse(prevSnapshot));
+      commitChange();
+    });
+  }
+
   // --- Theme ---
   function applyTheme(mode) {
     const m = mode || localStorage.getItem(LS_THEME) || "auto";
@@ -160,7 +148,7 @@
       const cfgRaw = localStorage.getItem(LS_CONFIG);
       config = cfgRaw ? JSON.parse(cfgRaw) : null;
       const stateRaw = localStorage.getItem(LS_STATE);
-      state = stateRaw ? JSON.parse(stateRaw) : null;
+      state = stateRaw ? M.migrateState(JSON.parse(stateRaw)) : null;
       fileSha = localStorage.getItem(LS_SHA) || null;
       pendingSync = localStorage.getItem(LS_PENDING) === "1";
     } catch {
@@ -187,6 +175,7 @@
     config = null;
     state = null;
     fileSha = null;
+    editMode = false;
     pendingSync = false;
     syncStatus = "idle";
     closeModal();
@@ -242,11 +231,11 @@
     if (!config) return false;
     if (!navigator.onLine) {
       syncStatus = "offline";
-      updateSyncIcon();
+      updateHeaderControls();
       return false;
     }
     syncStatus = "syncing";
-    updateSyncIcon();
+    updateHeaderControls();
     try {
       const res = await fetch(`${ghUrl()}?t=${Date.now()}`, {
         method: "GET",
@@ -262,18 +251,18 @@
       if (!parsed || typeof parsed !== "object" || !parsed.menus || !parsed.shopping) {
         throw new Error("Некорректный формат файла data.json");
       }
-      state = parsed;
+      state = M.migrateState(parsed);
       fileSha = payload.sha || null;
       pendingSync = false;
       saveLocal();
       syncStatus = "synced";
-      updateSyncIcon();
+      updateHeaderControls();
       renderApp();
       if (!silent) showToast("Данные обновлены");
       return true;
     } catch (err) {
       syncStatus = navigator.onLine ? "error" : "offline";
-      updateSyncIcon();
+      updateHeaderControls();
       if (!silent) showToast(err.message || "Не удалось загрузить данные");
       throw err;
     }
@@ -285,11 +274,11 @@
       pendingSync = true;
       syncStatus = "offline";
       saveLocal();
-      updateSyncIcon();
+      updateHeaderControls();
       return false;
     }
     syncStatus = "syncing";
-    updateSyncIcon();
+    updateHeaderControls();
     state.updatedAt = new Date().toISOString();
     saveLocal();
     const contentB64 = utf8ToBase64(JSON.stringify(state, null, 2) + "\n");
@@ -326,13 +315,13 @@
       pendingSync = false;
       saveLocal();
       syncStatus = "synced";
-      updateSyncIcon();
+      updateHeaderControls();
       return true;
     } catch (err) {
       pendingSync = true;
       syncStatus = navigator.onLine ? "error" : "offline";
       saveLocal();
-      updateSyncIcon();
+      updateHeaderControls();
       showToast(navigator.onLine ? (err.message || "Ошибка синхронизации") : "Сохранено офлайн");
       return false;
     }
@@ -346,7 +335,15 @@
     pushTimer = setTimeout(() => { pushToGitHub(false); }, 850);
   }
 
-  function updateSyncIcon() {
+  function updateHeaderControls() {
+    const editBtn = $("editModeBtn");
+    if (editBtn) {
+      const canEdit = activeTab === "today" || activeTab === "shop";
+      editBtn.hidden = !canEdit;
+      editBtn.classList.toggle("active", editMode && canEdit);
+      editBtn.setAttribute("aria-pressed", String(editMode && canEdit));
+    }
+
     const btn = $("syncBtn");
     if (!btn) return;
     btn.classList.remove("syncing", "synced", "pending", "error");
@@ -368,14 +365,8 @@
   }
 
   // --- Domain Helpers ---
-  function getCycleDays() {
-    return Array.isArray(state.cycleDays) && state.cycleDays.length
-      ? state.cycleDays
-      : [{ code: "В1", label: "Выходной 1", isShift: false, menuKey: "A", isCookDay: true }];
-  }
-
   function getCycleInfo(isoDate) {
-    const days = getCycleDays();
+    const days = state.cycleDays;
     const start = parseIsoDate(state.profile.cycleStartDate || isoDate);
     const cur = parseIsoDate(isoDate);
     const diffDays = Math.round((cur.getTime() - start.getTime()) / 86400000);
@@ -385,33 +376,20 @@
     return { index: idx, info: days[idx], blockStart, length: len };
   }
 
-  function getDayLog(isoDate) {
-    if (!state.dailyLogs) state.dailyLogs = {};
-    if (!state.dailyLogs[isoDate]) {
-      state.dailyLogs[isoDate] = {
-        meals: [false, false, false, false],
-        creatine: false,
-        waterMl: 0,
-        menuOverride: null
-      };
-    }
-    const log = state.dailyLogs[isoDate];
-    if (!Array.isArray(log.meals) || log.meals.length !== 4) {
-      log.meals = [false, false, false, false];
-    }
-    if (typeof log.waterMl !== "number") log.waterMl = 0;
-    return log;
+  function resolveMenu(cycleInfo, log) {
+    const keys = M.getMenuKeys(state);
+    const chosenKey = log.menuOverride && state.menus[log.menuOverride]
+      ? log.menuOverride
+      : (state.profile.phase === 1 && state.menus.phase1 ? "phase1" : cycleInfo.menuKey);
+    return state.menus[chosenKey] || state.menus[keys[0]];
   }
 
-  function peekDayMealsDone(isoDate) {
+  function peekDayPips(isoDate) {
+    const cs = getCycleInfo(isoDate);
     const log = state.dailyLogs && state.dailyLogs[isoDate];
-    if (!log || !Array.isArray(log.meals)) return [false, false, false, false];
-    return log.meals.map(Boolean);
-  }
-
-  function resolveMenu(isoDate, cycleInfo, log) {
-    const chosenKey = log.menuOverride || (state.profile.phase === 1 ? "phase1" : cycleInfo.menuKey);
-    return state.menus[chosenKey] || state.menus.A || Object.values(state.menus)[0];
+    const menu = resolveMenu(cs.info, log || {});
+    const doneSet = new Set((log && Array.isArray(log.completedMealIds)) ? log.completedMealIds : []);
+    return menu.meals.slice(0, 6).map((m) => doneSet.has(m.id));
   }
 
   function computeWeekStats() {
@@ -438,20 +416,20 @@
       const last = filled[filled.length - 1];
       if (last.week <= 2) {
         statusTitle = `Неделя ${last.week}: адаптация`;
-        statusDesc = "Закрепляем 4 приёма пищи, держим ~2 070 ккал";
+        statusDesc = "Закрепляем режим питания без резких правок калорий";
       } else if (last.week === 3) {
         statusTitle = "Неделя 3: переход на профицит";
-        statusDesc = "Плюс 0.8–1.5 кг при старте креатина — обычная вода в мышцах";
+        statusDesc = "Небольшой скачок за счёт воды в мышцах — это норма";
       } else if (filled.length >= 2) {
         const prev = filled[filled.length - 2];
         const minR = Number(state.profile.targetRateMin ?? 0.25);
         const maxR = Number(state.profile.targetRateMax ?? 0.45);
         if (last.delta !== null && prev.delta !== null && last.delta < 0.15 && prev.delta < 0.15) {
           statusTitle = "Темп ниже цели 2 недели подряд";
-          statusDesc = "Добавьте 180–200 ккал/день: банан и ч.л. масла или 40 г сухой крупы";
+          statusDesc = "Добавьте 180–200 ккал/день простым перекусом или порцией крупы";
         } else if (last.delta !== null && prev.delta !== null && last.delta > 0.5 && prev.delta > 0.5) {
           statusTitle = "Темп выше цели 2 недели подряд";
-          statusDesc = "Убавьте ~150 ккал/день за счёт масла, мёда или ломтика хлеба";
+          statusDesc = "Убавьте ~150 ккал/день за счёт масла, сладкого или хлеба";
         } else if (last.delta !== null && last.delta >= minR && last.delta <= maxR) {
           statusTitle = `Темп +${last.delta.toFixed(2)} кг/нед — в целевой зоне`;
           statusDesc = `Держим текущие ~${fmtInt(last.planKcal)} ккал/день`;
@@ -470,12 +448,7 @@
     if (!filled.length) {
       return `<div class="chart-empty">График появится после первого замера веса</div>`;
     }
-    const W = 360;
-    const H = 196;
-    const padL = 44;
-    const padR = 20;
-    const padT = 24;
-    const padB = 30;
+    const W = 360, H = 196, padL = 44, padR = 20, padT = 24, padB = 30;
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
 
@@ -527,7 +500,7 @@
     </svg>`;
   }
 
-  // --- Render Views ---
+  // --- Render Root & Tabs ---
   function renderRoot() {
     if (!config || !state) {
       $("authView").hidden = false;
@@ -541,7 +514,7 @@
 
   function renderApp() {
     if (!state) return;
-    updateSyncIcon();
+    updateHeaderControls();
 
     document.querySelectorAll(".nav-item").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.tab === activeTab);
@@ -555,88 +528,165 @@
     if (activeTab === "shop") renderShop();
   }
 
+  // --- TAB 1: Today ---
   function renderToday() {
     const cycleState = getCycleInfo(selectedDate);
     const cycle = cycleState.info;
-    const days = getCycleDays();
-    const log = getDayLog(selectedDate);
-    const menu = resolveMenu(selectedDate, cycle, log);
+    const days = state.cycleDays;
+    const log = M.ensureDayLog(state, selectedDate);
+    const menu = resolveMenu(cycle, log);
+    const menuKeys = M.getMenuKeys(state);
     const todayIso = toIsoDate(new Date());
 
     $("headerTitle").textContent = `${formatShortDate(selectedDate)} · ${cycle.code}`;
-    const shiftTxt = cycle.isShift ? `Смена ${state.profile.shiftLabel || ""}` : "Выходной";
-    $("headerMeta").textContent = `${shiftTxt} · ${menu.shortName}`;
+    const shiftStr = cycle.isShift ? (cycle.shiftLabel ? `Смена ${cycle.shiftLabel}` : "Смена") : "Выходной";
+    $("headerMeta").textContent = `${shiftStr} · ${menu.shortName}`;
 
-    // 6-day cycle strip (signature element)
+    // Dynamic cycle strip
     const stripHtml = days.map((d, i) => {
       const iso = shiftIsoDate(cycleState.blockStart, i);
       const dayNum = parseIsoDate(iso).getDate();
-      const mealsDone = peekDayMealsDone(iso);
-      const isAct = i === cycleState.index;
-      const pips = mealsDone.map((on) => `<span class="cycle-pip ${on ? "on" : ""}"></span>`).join("");
-      return `<button type="button" class="cycle-day ${isAct ? "active" : ""}" data-cycle-date="${iso}" aria-label="${escapeHtml(d.label)}">
+      const pips = peekDayPips(iso).map((on) => `<span class="cycle-pip ${on ? "on" : ""}"></span>`).join("");
+      return `<button type="button" class="cycle-day ${i === cycleState.index ? "active" : ""}" data-cycle-date="${iso}" aria-label="${escapeHtml(d.label)}">
         <span class="cycle-code">${escapeHtml(d.code)}</span>
         <span class="cycle-date">${dayNum}</span>
         <span class="cycle-pips" aria-hidden="true">${pips}</span>
       </button>`;
     }).join("");
 
+    // Totals (template completed + extra completed)
+    const doneSet = new Set(log.completedMealIds);
     let eatenKcal = 0, eatenP = 0, eatenF = 0, eatenC = 0, eatenCount = 0;
     let firstUnchecked = -1;
     menu.meals.forEach((m, i) => {
-      if (log.meals[i]) {
+      if (doneSet.has(m.id)) {
         eatenKcal += m.kcal; eatenP += m.p; eatenF += m.f; eatenC += m.c; eatenCount++;
       } else if (firstUnchecked === -1) {
         firstUnchecked = i;
       }
     });
+    const extras = log.extraMeals || [];
+    let extraTotalDone = 0;
+    extras.forEach((em) => {
+      if (em.done !== false) {
+        eatenKcal += em.kcal; eatenP += em.p; eatenF += em.f; eatenC += em.c; extraTotalDone++;
+      }
+    });
+
     const ratio = Math.max(0, Math.min(1, eatenKcal / (menu.kcal || 1)));
-    const overrideVal = log.menuOverride || "auto";
+    const overrideVal = log.menuOverride && state.menus[log.menuOverride] ? log.menuOverride : "auto";
 
-    const mealCards = menu.meals.map((m, i) => {
-      const done = Boolean(log.meals[i]);
-      const isNext = !done && i === firstUnchecked;
-      return `<button type="button" class="meal ${done ? "done" : ""} ${isNext ? "next" : ""}" data-meal-idx="${i}">
-        <span class="chk ${done ? "checked" : ""}" aria-hidden="true">${ICON_CHECK}</span>
-        <span class="meal-time">${escapeHtml(m.time)}</span>
-        <span class="meal-mid">
-          <span class="meal-name">${escapeHtml(m.name)}${isNext ? `<span class="meal-next-note">Следующий</span>` : ""}</span>
-          <span class="meal-desc">${escapeHtml(m.desc)}</span>
-        </span>
-        <span class="meal-kcal">${fmtInt(m.kcal)}</span>
-      </button>`;
-    }).join("");
+    // Edit banner
+    const editBanner = editMode ? `
+      <div class="edit-banner">
+        <div class="edit-banner-head">
+          <span class="edit-banner-title">Правка: ${escapeHtml(menu.shortName)}</span>
+          <button type="button" id="exitEditBtn" class="btn-mini">Готово</button>
+        </div>
+        <div class="edit-actions-row">
+          <button type="button" id="openCycleBtn" class="btn-mini">График цикла</button>
+          <button type="button" id="openMenusBtn" class="btn-mini">Шаблоны меню</button>
+          <button type="button" id="addTplMealBtn" class="btn-mini">+ В шаблон</button>
+        </div>
+      </div>` : "";
 
-    const showFullBatch = cycle.isCookDay || cookExpanded;
-    const batchHtml = showFullBatch
+    // Template meals list (view vs edit)
+    const mealCards = menu.meals.length
+      ? menu.meals.map((m, i) => {
+          if (editMode) {
+            return `<div class="meal-edit-row">
+              <button type="button" class="meal-edit-main" data-edit-meal="${escapeHtml(m.id)}">
+                <span class="meal-name">${escapeHtml(m.name)}</span>
+                <span class="meal-edit-meta">${m.time ? `${escapeHtml(m.time)} · ` : ""}${fmtInt(m.kcal)} ккал · ${m.p}/${m.f}/${m.c}</span>
+              </button>
+              <div class="edit-ctrl-group">
+                <button type="button" class="mini-icon-btn" data-move-meal="${escapeHtml(m.id)}" data-dir="-1" aria-label="Выше" ${i === 0 ? "disabled" : ""}>${ICON_UP}</button>
+                <button type="button" class="mini-icon-btn" data-move-meal="${escapeHtml(m.id)}" data-dir="1" aria-label="Ниже" ${i === menu.meals.length - 1 ? "disabled" : ""}>${ICON_DOWN}</button>
+                <button type="button" class="mini-icon-btn danger" data-del-meal="${escapeHtml(m.id)}" aria-label="Удалить">${ICON_TRASH}</button>
+              </div>
+            </div>`;
+          }
+          const done = doneSet.has(m.id);
+          const isNext = !done && i === firstUnchecked;
+          return `<button type="button" class="meal ${done ? "done" : ""} ${isNext ? "next" : ""}" data-meal-id="${escapeHtml(m.id)}">
+            <span class="chk ${done ? "checked" : ""}" aria-hidden="true">${ICON_CHECK}</span>
+            <span class="meal-time">${escapeHtml(m.time || "—")}</span>
+            <span class="meal-mid">
+              <span class="meal-name">${escapeHtml(m.name)}${isNext ? `<span class="meal-next-note">Следующий</span>` : ""}</span>
+              ${m.desc ? `<span class="meal-desc">${escapeHtml(m.desc)}</span>` : ""}
+            </span>
+            <span class="meal-kcal">${fmtInt(m.kcal)}</span>
+          </button>`;
+        }).join("")
+      : `<div class="empty-state">В этом шаблоне пока нет приёмов пищи</div>`;
+
+    // Extra daily meals section
+    const extraHtml = extras.length ? `
+      <div class="extra-section-lbl">Добавлено за день</div>
+      <div class="meal-list">
+        ${extras.map((em) => {
+          const done = em.done !== false;
+          if (editMode) {
+            return `<div class="meal-edit-row">
+              <div class="meal-edit-main">
+                <span class="meal-name">${escapeHtml(em.name)}</span>
+                <span class="meal-edit-meta">${em.time ? `${escapeHtml(em.time)} · ` : ""}${fmtInt(em.kcal)} ккал · ${em.p}/${em.f}/${em.c}</span>
+              </div>
+              <button type="button" class="mini-icon-btn danger" data-del-extra="${escapeHtml(em.id)}" aria-label="Удалить">${ICON_TRASH}</button>
+            </div>`;
+          }
+          return `<div class="meal ${done ? "done" : ""}" style="grid-template-columns:20px 44px minmax(0,1fr) auto 28px;align-items:center;">
+            <button type="button" class="chk ${done ? "checked" : ""}" data-toggle-extra="${escapeHtml(em.id)}" aria-label="Отметить">${ICON_CHECK}</button>
+            <span class="meal-time">${escapeHtml(em.time || "—")}</span>
+            <button type="button" class="meal-mid" style="text-align:left;" data-toggle-extra="${escapeHtml(em.id)}">
+              <span class="meal-name">${escapeHtml(em.name)}</span>
+              ${em.desc ? `<span class="meal-desc">${escapeHtml(em.desc)}</span>` : ""}
+            </button>
+            <span class="meal-kcal">${fmtInt(em.kcal)}</span>
+            <button type="button" class="mini-icon-btn" style="width:28px;height:28px;" data-del-extra="${escapeHtml(em.id)}" aria-label="Удалить">${ICON_X}</button>
+          </div>`;
+        }).join("")}
+      </div>` : "";
+
+    // Batch cook card
+    const batchText = menu.batchCook || (editMode ? "Добавьте заметку по готовке на 2 дня" : "");
+    const showFullBatch = cycle.isCookDay || cookExpanded || editMode;
+    const batchHtml = (!batchText && !editMode) ? "" : (showFullBatch
       ? `<div class="batch-box">
-          <div>
+          <div style="min-width:0;flex:1;">
             <div class="batch-title">${cycle.isCookDay ? "Готовка на 2 дня" : "Состав готовой базы"}</div>
-            <div class="batch-desc">${escapeHtml(menu.batchCook)}</div>
+            <div class="batch-desc">${escapeHtml(batchText)}</div>
           </div>
-          <button type="button" id="openSwapsBtn" class="btn-mini">Замены</button>
+          <div class="edit-ctrl-group">
+            ${editMode
+              ? `<button type="button" id="editMenuMetaBtn" class="btn-mini">Править</button>`
+              : `<button type="button" id="openSwapsBtn" class="btn-mini">Замены</button>`}
+          </div>
         </div>`
       : `<div class="batch-box compact">
           <button type="button" id="expandCookBtn" class="batch-title" style="text-align:left;flex:1;">Разогрев 2 мин · показать базу</button>
           <button type="button" id="openSwapsBtn" class="btn-mini">Замены</button>
-        </div>`;
+        </div>`);
+
+    const menuOptions = menuKeys.map((k) => {
+      const m = state.menus[k];
+      return `<option value="${escapeHtml(k)}" ${overrideVal === k ? "selected" : ""}>${escapeHtml(m.shortName)}</option>`;
+    }).join("");
 
     const waterL = (log.waterMl / 1000).toFixed(2).replace(/\.00$/, ".0");
 
     $("tabToday").innerHTML = `
-      <div class="cycle-strip" role="tablist" aria-label="Дни цикла 4/2">${stripHtml}</div>
+      ${editBanner}
+      <div class="cycle-strip" role="tablist" aria-label="Дни цикла">${stripHtml}</div>
 
       <div class="date-bar">
         <div class="date-bar-left">
-          <span class="app-meta">Приёмов: <span class="mono">${eatenCount}/4</span></span>
+          <span class="app-meta">Приёмов: <span class="mono">${eatenCount}/${menu.meals.length}${extraTotalDone ? `+${extraTotalDone}` : ""}</span></span>
           ${selectedDate !== todayIso ? `<button type="button" id="goTodayBtn" class="btn-text">К сегодня</button>` : ""}
         </div>
         <select id="menuOverrideSel" class="menu-select" aria-label="Выбор меню на день">
-          <option value="auto" ${overrideVal === "auto" ? "selected" : ""}>Авто (${state.profile.phase === 1 ? "Ф1" : escapeHtml(cycle.menuKey)})</option>
-          <option value="phase1" ${overrideVal === "phase1" ? "selected" : ""}>Фаза 1</option>
-          <option value="A" ${overrideVal === "A" ? "selected" : ""}>День А</option>
-          <option value="B" ${overrideVal === "B" ? "selected" : ""}>День Б</option>
-          <option value="C" ${overrideVal === "C" ? "selected" : ""}>День В</option>
+          <option value="auto" ${overrideVal === "auto" ? "selected" : ""}>Авто (${escapeHtml((state.menus[state.profile.phase === 1 && state.menus.phase1 ? "phase1" : cycle.menuKey] || menu).shortName)})</option>
+          ${menuOptions}
         </select>
       </div>
 
@@ -657,7 +707,11 @@
 
       <div class="meal-list">${mealCards}</div>
 
-      <div class="track-card">
+      ${extraHtml}
+
+      <button type="button" id="addExtraMealBtn" class="btn-dashed">${ICON_PLUS}<span>Свой приём на сегодня</span></button>
+
+      ${editMode ? "" : `<div class="track-card">
         <div class="track-row">
           <div>
             <div class="track-title">Вода</div>
@@ -675,47 +729,91 @@
           </div>
           <button type="button" id="creatineToggleBtn" class="chk ${log.creatine ? "checked" : ""}" aria-label="Отметить креатин">${ICON_CHECK}</button>
         </div>
-      </div>
+      </div>`}
     `;
 
+    // Wire events
     $("tabToday").querySelectorAll("[data-cycle-date]").forEach((btn) => {
-      btn.onclick = () => {
-        selectedDate = btn.dataset.cycleDate;
-        cookExpanded = false;
-        renderToday();
-      };
+      btn.onclick = () => { selectedDate = btn.dataset.cycleDate; cookExpanded = false; renderToday(); };
     });
     const goToday = $("goTodayBtn");
     if (goToday) goToday.onclick = () => { selectedDate = todayIso; cookExpanded = false; renderToday(); };
     const expandCook = $("expandCookBtn");
     if (expandCook) expandCook.onclick = () => { cookExpanded = true; renderToday(); };
+    const openSwaps = $("openSwapsBtn");
+    if (openSwaps) openSwaps.onclick = openSwapsModal;
+    const editMetaBtn = $("editMenuMetaBtn");
+    if (editMetaBtn) editMetaBtn.onclick = () => openMenuMetaModal(menu.key);
+    const exitEdit = $("exitEditBtn");
+    if (exitEdit) exitEdit.onclick = () => { editMode = false; renderApp(); };
+    const openCycle = $("openCycleBtn");
+    if (openCycle) openCycle.onclick = openCycleModal;
+    const openMenus = $("openMenusBtn");
+    if (openMenus) openMenus.onclick = openMenusModal;
+    const addTplMeal = $("addTplMealBtn");
+    if (addTplMeal) addTplMeal.onclick = () => openTemplateMealModal(menu.key, null);
+
     $("menuOverrideSel").onchange = (e) => {
-      const val = e.target.value;
-      log.menuOverride = val === "auto" ? null : val;
+      log.menuOverride = e.target.value === "auto" ? null : e.target.value;
       commitChange();
     };
-    $("openSwapsBtn").onclick = openSwapsModal;
-    $("tabToday").querySelectorAll("[data-meal-idx]").forEach((btn) => {
+    $("addExtraMealBtn").onclick = openExtraMealModal;
+
+    // View mode toggles
+    $("tabToday").querySelectorAll("[data-meal-id]").forEach((btn) => {
       btn.onclick = () => {
-        const idx = Number(btn.dataset.mealIdx);
-        log.meals[idx] = !log.meals[idx];
+        const id = btn.dataset.mealId;
+        const idx = log.completedMealIds.indexOf(id);
+        if (idx >= 0) log.completedMealIds.splice(idx, 1);
+        else log.completedMealIds.push(id);
         commitChange();
       };
     });
-    $("waterMinusBtn").onclick = () => {
-      log.waterMl = Math.max(0, log.waterMl - 250);
-      commitChange();
-    };
-    $("waterPlusBtn").onclick = () => {
-      log.waterMl = Math.min(5000, log.waterMl + 250);
-      commitChange();
-    };
-    $("creatineToggleBtn").onclick = () => {
-      log.creatine = !log.creatine;
-      commitChange();
-    };
+    $("tabToday").querySelectorAll("[data-toggle-extra]").forEach((btn) => {
+      btn.onclick = () => {
+        M.toggleExtraMeal(state, selectedDate, btn.dataset.toggleExtra);
+        commitChange();
+      };
+    });
+    $("tabToday").querySelectorAll("[data-del-extra]").forEach((btn) => {
+      btn.onclick = () => {
+        const prev = snapshotState();
+        const removed = M.deleteExtraMeal(state, selectedDate, btn.dataset.delExtra);
+        if (removed) commitWithUndo(`Удалён приём «${removed.name}»`, prev);
+      };
+    });
+
+    // Edit mode meal controls
+    $("tabToday").querySelectorAll("[data-edit-meal]").forEach((btn) => {
+      btn.onclick = () => {
+        const meal = menu.meals.find((x) => x.id === btn.dataset.editMeal);
+        if (meal) openTemplateMealModal(menu.key, meal);
+      };
+    });
+    $("tabToday").querySelectorAll("[data-move-meal]").forEach((btn) => {
+      btn.onclick = () => {
+        if (M.moveTemplateMeal(state, menu.key, btn.dataset.moveMeal, Number(btn.dataset.dir))) {
+          commitChange();
+        }
+      };
+    });
+    $("tabToday").querySelectorAll("[data-del-meal]").forEach((btn) => {
+      btn.onclick = () => {
+        const prev = snapshotState();
+        const removed = M.deleteTemplateMeal(state, menu.key, btn.dataset.delMeal);
+        if (removed) commitWithUndo(`Удалено «${removed.name}»`, prev);
+      };
+    });
+
+    const wMinus = $("waterMinusBtn");
+    if (wMinus) wMinus.onclick = () => { log.waterMl = Math.max(0, log.waterMl - 250); commitChange(); };
+    const wPlus = $("waterPlusBtn");
+    if (wPlus) wPlus.onclick = () => { log.waterMl = Math.min(5000, log.waterMl + 250); commitChange(); };
+    const crBtn = $("creatineToggleBtn");
+    if (crBtn) crBtn.onclick = () => { log.creatine = !log.creatine; commitChange(); };
   }
 
+  // --- TAB 2: Weight ---
   function renderWeight() {
     const stats = computeWeekStats();
     $("headerTitle").textContent = "Вес и динамика";
@@ -785,25 +883,23 @@
         const delIdx = Number(btn.dataset.delIdx);
         const target = state.weeks.find((w) => w.week === weekNum);
         if (!target) return;
+        const prev = snapshotState();
         const removed = target.weights[delIdx];
         target.weights.splice(delIdx, 1);
-        commitChange();
-        showToast(`Удалён замер ${removed.toFixed(1)} кг`, "Отменить", () => {
-          target.weights.splice(delIdx, 0, removed);
-          commitChange();
-        });
+        commitWithUndo(`Удалён замер ${removed.toFixed(1)} кг`, prev);
       };
     });
   }
 
+  // --- TAB 3: Shopping ---
   function renderShop() {
     const shop = state.shopping;
-    const mode = shop.storeMode || "none";
-    const labels = shop.storeLabels || { none: "Без магазина", pyaterochka: "Пятёрочка", magnit: "Магнит" };
+    const stores = shop.stores;
+    const mode = shop.storeMode;
     const limit = Number(state.profile.budgetLimit) || 4000;
 
     $("headerTitle").textContent = state.profile.city ? `Закупки · ${state.profile.city}` : "Закупки";
-    $("headerMeta").textContent = "Корзина на 6 дней цикла";
+    $("headerMeta").textContent = `Корзина на ${state.cycleDays.length} дн. цикла`;
 
     let total = 0, buyCount = 0, baseCount = 0;
     shop.items.forEach((it) => {
@@ -815,7 +911,7 @@
     });
     const ratio = Math.max(0, Math.min(1, total / limit));
 
-    const visibleItems = shopFilter === "buy"
+    const visibleItems = (!editMode && shopFilter === "buy")
       ? shop.items.filter((it) => it.status === "buy")
       : shop.items;
 
@@ -829,10 +925,32 @@
       map.get(it.dept).push(it);
     });
 
+    const editBanner = editMode ? `
+      <div class="edit-banner">
+        <div class="edit-banner-head">
+          <span class="edit-banner-title">Правка списка покупок</span>
+          <button type="button" id="exitShopEditBtn" class="btn-mini">Готово</button>
+        </div>
+        <div class="edit-actions-row">
+          <button type="button" id="addShopItemBtn" class="btn-mini">+ Товар</button>
+          <button type="button" id="openStoresBtn" class="btn-mini">Магазины</button>
+          <button type="button" id="openBudgetBtn" class="btn-mini">Лимит ₽</button>
+        </div>
+      </div>` : "";
+
     const listHtml = groups.length
       ? groups.map((dept) => {
           const itemsHtml = map.get(dept).map((it) => {
             const price = Number(it.prices && it.prices[mode]) || 0;
+            if (editMode) {
+              return `<div class="meal-edit-row">
+                <button type="button" class="meal-edit-main" data-edit-item="${escapeHtml(it.id)}">
+                  <span class="meal-name">${escapeHtml(it.name)}</span>
+                  <span class="meal-edit-meta">${it.qty ? `${escapeHtml(it.qty)} · ` : ""}${fmtInt(price)} ₽${it.optional ? " · опция" : ""}</span>
+                </button>
+                <button type="button" class="mini-icon-btn danger" data-del-item="${escapeHtml(it.id)}" aria-label="Удалить">${ICON_TRASH}</button>
+              </div>`;
+            }
             const isHave = it.status === "have";
             const isSkip = it.status === "skip";
             const rightHtml = isHave
@@ -845,8 +963,8 @@
                 <span class="chk ${isHave ? "checked" : ""}" aria-hidden="true">${ICON_CHECK}</span>
                 <span class="shop-info">
                   <span class="shop-name">${escapeHtml(it.name)}</span>
-                  <span class="shop-qty">${escapeHtml(it.qty)}</span>
-                  <span class="shop-hint">${escapeHtml(it.hint)}</span>
+                  ${it.qty ? `<span class="shop-qty">${escapeHtml(it.qty)}</span>` : ""}
+                  ${it.hint ? `<span class="shop-hint">${escapeHtml(it.hint)}</span>` : ""}
                 </span>
               </button>
               ${rightHtml}
@@ -854,11 +972,12 @@
           }).join("");
           return `<div class="dept-lbl">${escapeHtml(dept)}</div>${itemsHtml}`;
         }).join("")
-      : `<div class="empty-state">Все позиции отмечены как имеющиеся дома</div>`;
+      : `<div class="empty-state">${editMode ? "Список пуст — нажмите «+ Товар»" : "Все позиции отмечены как имеющиеся дома"}</div>`;
 
     $("tabShop").innerHTML = `
+      ${editBanner}
       <div class="seg" role="tablist" aria-label="Режим цен">
-        ${["none", "pyaterochka", "magnit"].map((k) => `<button type="button" class="seg-btn ${mode === k ? "active" : ""}" data-store="${k}">${escapeHtml(labels[k] || k)}</button>`).join("")}
+        ${stores.map((s) => `<button type="button" class="seg-btn ${mode === s.id ? "active" : ""}" data-store="${escapeHtml(s.id)}">${escapeHtml(s.name)}</button>`).join("")}
       </div>
 
       <div class="card">
@@ -873,53 +992,66 @@
         </div>
       </div>
 
-      <div class="toolbar-row">
+      ${editMode ? "" : `<div class="toolbar-row">
         <div class="seg seg-2" style="padding:3px;border-radius:8px;flex:1;">
           <button type="button" class="seg-btn ${shopFilter === "all" ? "active" : ""}" data-filter="all" style="min-height:30px;padding:4px 8px;border-radius:6px;">Весь список</button>
           <button type="button" class="seg-btn ${shopFilter === "buy" ? "active" : ""}" data-filter="buy" style="min-height:30px;padding:4px 8px;border-radius:6px;">Купить (${buyCount})</button>
         </div>
         <button type="button" id="resetShopBtn" class="btn-mini" style="min-height:36px;">Сбросить</button>
-      </div>
+      </div>`}
 
       ${listHtml}
     `;
 
     $("tabShop").querySelectorAll("[data-store]").forEach((btn) => {
-      btn.onclick = () => {
-        shop.storeMode = btn.dataset.store;
+      btn.onclick = () => { shop.storeMode = btn.dataset.store; commitChange(); };
+    });
+
+    if (editMode) {
+      $("exitShopEditBtn").onclick = () => { editMode = false; renderApp(); };
+      $("addShopItemBtn").onclick = () => openShopItemModal(null);
+      $("openStoresBtn").onclick = openStoresModal;
+      $("openBudgetBtn").onclick = openBudgetModal;
+      $("tabShop").querySelectorAll("[data-edit-item]").forEach((btn) => {
+        btn.onclick = () => {
+          const it = shop.items.find((x) => x.id === btn.dataset.editItem);
+          if (it) openShopItemModal(it);
+        };
+      });
+      $("tabShop").querySelectorAll("[data-del-item]").forEach((btn) => {
+        btn.onclick = () => {
+          const prev = snapshotState();
+          const removed = M.deleteShoppingItem(state, btn.dataset.delItem);
+          if (removed) commitWithUndo(`Удалён товар «${removed.name}»`, prev);
+        };
+      });
+    } else {
+      $("tabShop").querySelectorAll("[data-filter]").forEach((btn) => {
+        btn.onclick = () => { shopFilter = btn.dataset.filter; renderShop(); };
+      });
+      $("resetShopBtn").onclick = () => {
+        shop.items.forEach((it) => { it.status = it.optional ? "skip" : "buy"; });
+        shopFilter = "all";
         commitChange();
+        showToast("Базовая корзина сброшена");
       };
-    });
-    $("tabShop").querySelectorAll("[data-filter]").forEach((btn) => {
-      btn.onclick = () => {
-        shopFilter = btn.dataset.filter;
-        renderShop();
-      };
-    });
-    $("resetShopBtn").onclick = () => {
-      shop.items.forEach((it) => { it.status = it.optional ? "skip" : "buy"; });
-      shopFilter = "all";
-      commitChange();
-      showToast("Базовая корзина сброшена");
-    };
-    $("tabShop").querySelectorAll("[data-toggle-id]").forEach((btn) => {
-      btn.onclick = () => {
-        const it = shop.items.find((x) => x.id === btn.dataset.toggleId);
-        if (!it) return;
-        if (it.optional) {
-          it.status = it.status === "buy" ? "skip" : "buy";
-        } else {
-          it.status = it.status === "buy" ? "have" : "buy";
-        }
-        commitChange();
-      };
-    });
-    $("tabShop").querySelectorAll("[data-price-id]").forEach((btn) => {
-      btn.onclick = () => {
-        const it = shop.items.find((x) => x.id === btn.dataset.priceId);
-        if (it) openPriceModal(it);
-      };
-    });
+      $("tabShop").querySelectorAll("[data-toggle-id]").forEach((btn) => {
+        btn.onclick = () => {
+          const it = shop.items.find((x) => x.id === btn.dataset.toggleId);
+          if (!it) return;
+          it.status = it.optional
+            ? (it.status === "buy" ? "skip" : "buy")
+            : (it.status === "buy" ? "have" : "buy");
+          commitChange();
+        };
+      });
+      $("tabShop").querySelectorAll("[data-price-id]").forEach((btn) => {
+        btn.onclick = () => {
+          const it = shop.items.find((x) => x.id === btn.dataset.priceId);
+          if (it) openPriceModal(it);
+        };
+      });
+    }
   }
 
   // --- Modals ---
@@ -934,16 +1066,587 @@
     $("modalBody").innerHTML = "";
   }
 
-  function openSwapsModal() {
-    const html = (state.swaps || []).map((s) => `
-      <div class="swap-card">
-        <div class="swap-group">${escapeHtml(s.group)}</div>
-        <div class="swap-text">${escapeHtml(s.text)}</div>
-      </div>
-    `).join("");
-    openModal("Равнозначные замены", html || `<div class="app-meta">Список замен пуст</div>`);
+  function bindAutoKcal(pId, fId, cId, kcalId) {
+    const pEl = $(pId), fEl = $(fId), cEl = $(cId), kEl = $(kcalId);
+    if (!pEl || !fEl || !cEl || !kEl) return;
+    let manualKcal = Boolean(kEl.value.trim());
+    kEl.addEventListener("input", () => { manualKcal = Boolean(kEl.value.trim()); });
+    const update = () => {
+      if (manualKcal) return;
+      const pv = pEl.value.trim(), fv = fEl.value.trim(), cv = cEl.value.trim();
+      if (pv || fv || cv) kEl.placeholder = String(M.calcKcalFromMacros(pv, fv, cv));
+      else kEl.placeholder = "Авто из Б/Ж/У";
+    };
+    [pEl, fEl, cEl].forEach((el) => el.addEventListener("input", update));
   }
 
+  // 1. Extra daily meal + Quick meals library
+  function openExtraMealModal() {
+    const qm = state.quickMeals || [];
+    const chipsHtml = qm.length ? `
+      <div class="field">
+        <span class="field-lbl">Быстрые блюда (тап — добавить на сегодня)</span>
+        <div class="quick-chips">
+          ${qm.map((q) => `
+            <span class="quick-chip-wrap">
+              <button type="button" class="quick-chip-add" data-qm-add="${escapeHtml(q.id)}">${escapeHtml(q.name)} · <span class="mono">${q.kcal}</span></button>
+              <button type="button" class="quick-chip-del" data-qm-del="${escapeHtml(q.id)}" aria-label="Удалить">${ICON_X}</button>
+            </span>
+          `).join("")}
+        </div>
+      </div>` : "";
+
+    openModal("Свой приём на сегодня", `
+      ${chipsHtml}
+      <form id="extraMealForm" class="auth-form">
+        <label class="field">
+          <span class="field-lbl">Название</span>
+          <input id="emName" class="input" type="text" placeholder="Например, Творог с бананом" required>
+        </label>
+        <div class="cycle-edit-sub">
+          <label class="field">
+            <span class="field-lbl">Ккал</span>
+            <input id="emKcal" class="input input-mono" type="text" inputmode="numeric" placeholder="Авто из Б/Ж/У">
+          </label>
+          <label class="field">
+            <span class="field-lbl">Время (опц.)</span>
+            <input id="emTime" class="input input-mono" type="text" placeholder="18:00">
+          </label>
+        </div>
+        <div class="macros-grid">
+          <label class="field"><span class="field-lbl">Белки, г</span><input id="emP" class="input input-mono input-sm" type="text" inputmode="numeric" placeholder="0"></label>
+          <label class="field"><span class="field-lbl">Жиры, г</span><input id="emF" class="input input-mono input-sm" type="text" inputmode="numeric" placeholder="0"></label>
+          <label class="field"><span class="field-lbl">Угл., г</span><input id="emC" class="input input-mono input-sm" type="text" inputmode="numeric" placeholder="0"></label>
+        </div>
+        <label class="field">
+          <span class="field-lbl">Состав (опц.)</span>
+          <input id="emDesc" class="input" type="text" placeholder="Короткое описание">
+        </label>
+        <label class="check-row">
+          <input id="emSaveQuick" type="checkbox">
+          <span>Сохранить в «Быстрые блюда»</span>
+        </label>
+        <div id="emErr" class="form-error" hidden></div>
+        <button type="submit" class="btn-primary">Добавить на сегодня</button>
+      </form>
+    `);
+
+    bindAutoKcal("emP", "emF", "emC", "emKcal");
+
+    $("modalBody").querySelectorAll("[data-qm-add]").forEach((btn) => {
+      btn.onclick = () => {
+        const found = (state.quickMeals || []).find((x) => x.id === btn.dataset.qmAdd);
+        if (!found) return;
+        M.addExtraMeal(state, selectedDate, found);
+        closeModal();
+        commitChange();
+        showToast(`Добавлено: ${found.name}`);
+      };
+    });
+    $("modalBody").querySelectorAll("[data-qm-del]").forEach((btn) => {
+      btn.onclick = () => {
+        const prev = snapshotState();
+        const removed = M.deleteQuickMeal(state, btn.dataset.qmDel);
+        if (removed) {
+          commitWithUndo(`Удалено из быстрых: ${removed.name}`, prev);
+          openExtraMealModal();
+        }
+      };
+    });
+
+    $("extraMealForm").onsubmit = (e) => {
+      e.preventDefault();
+      const name = $("emName").value.trim();
+      const p = $("emP").value.trim();
+      const f = $("emF").value.trim();
+      const c = $("emC").value.trim();
+      const kcalRaw = $("emKcal").value.trim();
+      const kcal = kcalRaw === "" ? M.calcKcalFromMacros(p, f, c) : M.toPosInt(kcalRaw, 0);
+      if (!name || kcal <= 0) {
+        $("emErr").textContent = "Укажите название и калории (или Б/Ж/У)";
+        $("emErr").hidden = false;
+        return;
+      }
+      const mealData = { name, time: $("emTime").value, desc: $("emDesc").value, kcal, p, f, c };
+      M.addExtraMeal(state, selectedDate, mealData);
+      if ($("emSaveQuick").checked) M.saveQuickMeal(state, mealData);
+      closeModal();
+      commitChange();
+      showToast(`Добавлено: ${name}`);
+    };
+  }
+
+  // 2. Template meal editor
+  function openTemplateMealModal(menuKey, meal) {
+    const isNew = !meal;
+    openModal(isNew ? "Новый приём в шаблон" : "Изменить приём", `
+      <form id="tplMealForm" class="auth-form">
+        <label class="field">
+          <span class="field-lbl">Название</span>
+          <input id="tmName" class="input" type="text" value="${escapeHtml(meal ? meal.name : "")}" placeholder="Например, Обед" required>
+        </label>
+        <div class="cycle-edit-sub">
+          <label class="field">
+            <span class="field-lbl">Ккал</span>
+            <input id="tmKcal" class="input input-mono" type="text" inputmode="numeric" value="${meal ? meal.kcal : ""}" placeholder="Авто из Б/Ж/У">
+          </label>
+          <label class="field">
+            <span class="field-lbl">Время (опц.)</span>
+            <input id="tmTime" class="input input-mono" type="text" value="${escapeHtml(meal ? meal.time : "")}" placeholder="16:00">
+          </label>
+        </div>
+        <div class="macros-grid">
+          <label class="field"><span class="field-lbl">Белки, г</span><input id="tmP" class="input input-mono input-sm" type="text" inputmode="numeric" value="${meal ? meal.p : ""}"></label>
+          <label class="field"><span class="field-lbl">Жиры, г</span><input id="tmF" class="input input-mono input-sm" type="text" inputmode="numeric" value="${meal ? meal.f : ""}"></label>
+          <label class="field"><span class="field-lbl">Угл., г</span><input id="tmC" class="input input-mono input-sm" type="text" inputmode="numeric" value="${meal ? meal.c : ""}"></label>
+        </div>
+        <label class="field">
+          <span class="field-lbl">Состав (опц.)</span>
+          <input id="tmDesc" class="input" type="text" value="${escapeHtml(meal ? meal.desc : "")}" placeholder="Короткое описание и граммовки">
+        </label>
+        <label class="check-row">
+          <input id="tmSaveQuick" type="checkbox">
+          <span>Также сохранить в «Быстрые блюда»</span>
+        </label>
+        <div id="tmErr" class="form-error" hidden></div>
+        <button type="submit" class="btn-primary">Сохранить</button>
+      </form>
+    `);
+
+    bindAutoKcal("tmP", "tmF", "tmC", "tmKcal");
+
+    $("tplMealForm").onsubmit = (e) => {
+      e.preventDefault();
+      const name = $("tmName").value.trim();
+      const p = $("tmP").value.trim(), f = $("tmF").value.trim(), c = $("tmC").value.trim();
+      const kcalRaw = $("tmKcal").value.trim();
+      const kcal = kcalRaw === "" ? M.calcKcalFromMacros(p, f, c) : M.toPosInt(kcalRaw, 0);
+      if (!name || kcal < 0) {
+        $("tmErr").textContent = "Укажите название приёма";
+        $("tmErr").hidden = false;
+        return;
+      }
+      const payload = { id: meal ? meal.id : null, name, time: $("tmTime").value, desc: $("tmDesc").value, kcal, p, f, c };
+      M.upsertTemplateMeal(state, menuKey, payload);
+      if ($("tmSaveQuick").checked) M.saveQuickMeal(state, payload);
+      closeModal();
+      commitChange();
+      showToast(isNew ? "Приём добавлен в шаблон" : "Приём обновлён");
+    };
+  }
+
+  // 3. Menu templates manager + meta editor
+  function openMenuMetaModal(menuKey) {
+    const menu = menuKey ? state.menus[menuKey] : null;
+    openModal(menu ? "Параметры шаблона" : "Новый шаблон меню", `
+      <form id="menuMetaForm" class="auth-form">
+        <label class="field">
+          <span class="field-lbl">Полное название</span>
+          <input id="mmName" class="input" type="text" value="${escapeHtml(menu ? menu.name : "")}" placeholder="Например, День Г · Гречка и индейка" required>
+        </label>
+        <label class="field">
+          <span class="field-lbl">Короткое имя (в переключателе)</span>
+          <input id="mmShort" class="input" type="text" value="${escapeHtml(menu ? menu.shortName : "")}" placeholder="День Г">
+        </label>
+        <label class="field">
+          <span class="field-lbl">Заметка о готовке на 2 дня</span>
+          <input id="mmBatch" class="input" type="text" value="${escapeHtml(menu ? menu.batchCook : "")}" placeholder="Что приготовить заранее">
+        </label>
+        <button type="submit" class="btn-primary">Сохранить</button>
+      </form>
+    `);
+    $("menuMetaForm").onsubmit = (e) => {
+      e.preventDefault();
+      if (menu) {
+        M.updateMenuTemplate(state, menuKey, { name: $("mmName").value, shortName: $("mmShort").value, batchCook: $("mmBatch").value });
+        commitChange();
+        closeModal();
+        showToast("Шаблон обновлён");
+      } else {
+        const created = M.addMenuTemplate(state, { name: $("mmName").value, shortName: $("mmShort").value, batchCook: $("mmBatch").value });
+        M.ensureDayLog(state, selectedDate).menuOverride = created.key;
+        commitChange();
+        closeModal();
+        showToast(`Создан шаблон «${created.shortName}»`);
+      }
+    };
+  }
+
+  function openMenusModal(confirmDeleteKey) {
+    const keys = M.getMenuKeys(state);
+    const cards = keys.map((k) => {
+      const m = state.menus[k];
+      const confirming = confirmDeleteKey === k;
+      return `<div class="list-card">
+        <div class="list-card-head">
+          <div>
+            <div class="meal-name">${escapeHtml(m.name)}</div>
+            <div class="meal-edit-meta">${m.meals.length} приём. · ${fmtInt(m.kcal)} ккал · ${m.p}/${m.f}/${m.c}</div>
+          </div>
+          <div class="list-card-actions">
+            <button type="button" class="btn-mini" data-mm-edit="${escapeHtml(k)}">Править</button>
+            ${keys.length > 1 ? `<button type="button" class="btn-text-danger" data-mm-ask="${escapeHtml(k)}">Удалить</button>` : ""}
+          </div>
+        </div>
+        ${confirming ? `<div class="inline-confirm">
+          <span>Удалить весь шаблон «${escapeHtml(m.shortName)}»?</span>
+          <div class="edit-ctrl-group">
+            <button type="button" class="btn-mini" data-mm-cancel="1">Нет</button>
+            <button type="button" class="btn-text-danger" data-mm-confirm="${escapeHtml(k)}">Да</button>
+          </div>
+        </div>` : ""}
+      </div>`;
+    }).join("");
+
+    openModal("Шаблоны меню", `
+      ${cards}
+      <button type="button" id="mmCreateBtn" class="btn-primary">+ Новый шаблон меню</button>
+    `);
+
+    $("mmCreateBtn").onclick = () => openMenuMetaModal(null);
+    $("modalBody").querySelectorAll("[data-mm-edit]").forEach((btn) => {
+      btn.onclick = () => openMenuMetaModal(btn.dataset.mmEdit);
+    });
+    $("modalBody").querySelectorAll("[data-mm-ask]").forEach((btn) => {
+      btn.onclick = () => openMenusModal(btn.dataset.mmAsk);
+    });
+    $("modalBody").querySelectorAll("[data-mm-cancel]").forEach((btn) => {
+      btn.onclick = () => openMenusModal(null);
+    });
+    $("modalBody").querySelectorAll("[data-mm-confirm]").forEach((btn) => {
+      btn.onclick = () => {
+        if (M.deleteMenuTemplate(state, btn.dataset.mmConfirm)) {
+          commitChange();
+          showToast("Шаблон удалён");
+          openMenusModal(null);
+        }
+      };
+    });
+  }
+
+  // 4. Flexible Cycle editor
+  function openCycleModal() {
+    const mKeys = M.getMenuKeys(state);
+    const daysHtml = state.cycleDays.map((d, i) => `
+      <div class="list-card">
+        <div class="cycle-edit-grid">
+          <input class="input input-sm input-mono" data-cd-field="code" data-cd-idx="${i}" value="${escapeHtml(d.code)}" maxlength="4" aria-label="Код дня">
+          <input class="input input-sm" data-cd-field="label" data-cd-idx="${i}" value="${escapeHtml(d.label)}" aria-label="Название дня">
+        </div>
+        <div class="cycle-edit-sub">
+          <select class="input input-sm" data-cd-field="isShift" data-cd-idx="${i}">
+            <option value="0" ${!d.isShift ? "selected" : ""}>Выходной</option>
+            <option value="1" ${d.isShift ? "selected" : ""}>Смена</option>
+          </select>
+          <input class="input input-sm input-mono" data-cd-field="shiftLabel" data-cd-idx="${i}" value="${escapeHtml(d.shiftLabel || "")}" placeholder="Время смены">
+        </div>
+        <div class="cycle-edit-sub">
+          <select class="input input-sm" data-cd-field="menuKey" data-cd-idx="${i}">
+            ${mKeys.map((k) => `<option value="${escapeHtml(k)}" ${d.menuKey === k ? "selected" : ""}>${escapeHtml(state.menus[k].shortName)}</option>`).join("")}
+          </select>
+          <label class="check-row" style="font-size:12px;">
+            <input type="checkbox" data-cd-field="isCookDay" data-cd-idx="${i}" ${d.isCookDay ? "checked" : ""}>
+            <span>День готовки</span>
+          </label>
+        </div>
+        ${state.cycleDays.length > 2 ? `<div style="display:flex;justify-content:flex-end;">
+          <button type="button" class="btn-text-danger" data-cd-del="${i}">Удалить день</button>
+        </div>` : ""}
+      </div>
+    `).join("");
+
+    openModal("График и цикл дней", `
+      <div class="field">
+        <span class="field-lbl">Быстрые пресеты</span>
+        <div class="presets-row">
+          ${["4/2", "5/2", "2/2", "3/3"].map((p) => `<button type="button" class="btn-mini" data-preset="${p}">${p}</button>`).join("")}
+        </div>
+      </div>
+      <label class="field">
+        <span class="field-lbl">Дата 1-го дня цикла</span>
+        <input id="cyStartDate" class="input input-mono input-sm" type="date" value="${escapeHtml(state.profile.cycleStartDate || toIsoDate(new Date()))}">
+      </label>
+      ${daysHtml}
+      ${state.cycleDays.length < 14 ? `<button type="button" id="cdAddBtn" class="btn-secondary">+ Добавить день (до 14)</button>` : ""}
+      <button type="button" id="cdDoneBtn" class="btn-primary">Готово</button>
+    `);
+
+    $("modalBody").querySelectorAll("[data-preset]").forEach((btn) => {
+      btn.onclick = () => {
+        M.applyCyclePreset(state, btn.dataset.preset);
+        commitChange();
+        openCycleModal();
+        showToast(`Применён график ${btn.dataset.preset}`);
+      };
+    });
+    $("cyStartDate").onchange = (e) => {
+      if (e.target.value) { state.profile.cycleStartDate = e.target.value; commitChange(); }
+    };
+    $("modalBody").querySelectorAll("[data-cd-field]").forEach((el) => {
+      const idx = Number(el.dataset.cdIdx);
+      const field = el.dataset.cdField;
+      el.onchange = () => {
+        const patch = {};
+        if (field === "isShift") patch.isShift = el.value === "1";
+        else if (field === "isCookDay") patch.isCookDay = el.checked;
+        else patch[field] = el.value;
+        M.updateCycleDay(state, idx, patch);
+        commitChange();
+      };
+    });
+    $("modalBody").querySelectorAll("[data-cd-del]").forEach((btn) => {
+      btn.onclick = () => {
+        const prev = snapshotState();
+        const removed = M.deleteCycleDay(state, Number(btn.dataset.cdDel));
+        if (removed) {
+          commitWithUndo(`Удалён день «${removed.code}»`, prev);
+          openCycleModal();
+        }
+      };
+    });
+    const addBtn = $("cdAddBtn");
+    if (addBtn) addBtn.onclick = () => { M.addCycleDay(state); commitChange(); openCycleModal(); };
+    $("cdDoneBtn").onclick = closeModal;
+  }
+
+  // 5. Swaps CRUD
+  function openSwapsModal(editingId) {
+    const swaps = state.swaps || [];
+    const listHtml = swaps.map((s) => {
+      if (editingId === s.id) {
+        return `<form class="list-card" id="swapEditForm">
+          <input id="swGroupInp" class="input input-sm" value="${escapeHtml(s.group)}" placeholder="Категория" required>
+          <input id="swTextInp" class="input input-sm" value="${escapeHtml(s.text)}" placeholder="Описание замены" required>
+          <div class="btn-row">
+            <button type="submit" class="btn-primary" style="min-height:36px;">Сохранить</button>
+            <button type="button" class="btn-secondary" id="swCancelBtn" style="min-height:36px;">Отмена</button>
+          </div>
+        </form>`;
+      }
+      return `<div class="swap-card">
+        <div class="swap-card-head">
+          <div class="swap-group" style="margin:0;">${escapeHtml(s.group)}</div>
+          <div class="edit-ctrl-group">
+            <button type="button" class="btn-text" data-sw-edit="${escapeHtml(s.id)}">Править</button>
+            <button type="button" class="btn-text-danger" data-sw-del="${escapeHtml(s.id)}">Удалить</button>
+          </div>
+        </div>
+        <div class="swap-text">${escapeHtml(s.text)}</div>
+      </div>`;
+    }).join("");
+
+    openModal("Равнозначные замены", `
+      ${listHtml || `<div class="app-meta">Список замен пуст</div>`}
+      ${editingId === "__new__"
+        ? `<form class="list-card" id="swapEditForm">
+            <input id="swGroupInp" class="input input-sm" placeholder="Категория (например, Перекус)" required>
+            <input id="swTextInp" class="input input-sm" placeholder="Чем можно заменить" required>
+            <div class="btn-row">
+              <button type="submit" class="btn-primary" style="min-height:36px;">Добавить</button>
+              <button type="button" class="btn-secondary" id="swCancelBtn" style="min-height:36px;">Отмена</button>
+            </div>
+          </form>`
+        : `<button type="button" id="swNewBtn" class="btn-dashed">${ICON_PLUS}<span>Добавить замену</span></button>`}
+    `);
+
+    const newBtn = $("swNewBtn");
+    if (newBtn) newBtn.onclick = () => openSwapsModal("__new__");
+    const cancelBtn = $("swCancelBtn");
+    if (cancelBtn) cancelBtn.onclick = () => openSwapsModal(null);
+    const form = $("swapEditForm");
+    if (form) {
+      form.onsubmit = (e) => {
+        e.preventDefault();
+        M.upsertSwap(state, {
+          id: editingId === "__new__" ? null : editingId,
+          group: $("swGroupInp").value,
+          text: $("swTextInp").value
+        });
+        commitChange();
+        openSwapsModal(null);
+      };
+    }
+    $("modalBody").querySelectorAll("[data-sw-edit]").forEach((btn) => {
+      btn.onclick = () => openSwapsModal(btn.dataset.swEdit);
+    });
+    $("modalBody").querySelectorAll("[data-sw-del]").forEach((btn) => {
+      btn.onclick = () => {
+        const prev = snapshotState();
+        const removed = M.deleteSwap(state, btn.dataset.swDel);
+        if (removed) {
+          commitWithUndo(`Удалена замена «${removed.group}»`, prev);
+          openSwapsModal(null);
+        }
+      };
+    });
+  }
+
+  // 6. Shopping item add / edit
+  function openShopItemModal(item) {
+    const depts = M.getDepartments(state);
+    const mode = state.shopping.storeMode;
+    const storeObj = state.shopping.stores.find((s) => s.id === mode);
+    const curPrice = item && item.prices ? (Number(item.prices[mode]) || 0) : "";
+
+    openModal(item ? "Изменить товар" : "Новый товар", `
+      <form id="itemForm" class="auth-form">
+        <label class="field">
+          <span class="field-lbl">Название</span>
+          <input id="itName" class="input" type="text" value="${escapeHtml(item ? item.name : "")}" placeholder="Например, Греческий йогурт" required>
+        </label>
+        <div class="cycle-edit-sub">
+          <label class="field">
+            <span class="field-lbl">Количество</span>
+            <input id="itQty" class="input" type="text" value="${escapeHtml(item ? item.qty : "")}" placeholder="1 шт / 500 г">
+          </label>
+          <label class="field">
+            <span class="field-lbl">Цена (${escapeHtml(storeObj ? storeObj.name : "")}), ₽</span>
+            <input id="itPrice" class="input input-mono" type="text" inputmode="numeric" value="${curPrice}" placeholder="0">
+          </label>
+        </div>
+        <label class="field">
+          <span class="field-lbl">Отдел</span>
+          <select id="itDeptSel" class="input">
+            ${depts.map((d) => `<option value="${escapeHtml(d)}" ${item && item.dept === d ? "selected" : ""}>${escapeHtml(d)}</option>`).join("")}
+            <option value="__new__">Новый отдел…</option>
+          </select>
+        </label>
+        <label class="field" id="itDeptNewWrap" hidden>
+          <span class="field-lbl">Название нового отдела</span>
+          <input id="itDeptNew" class="input" type="text" placeholder="Например, Заморозка">
+        </label>
+        <label class="field">
+          <span class="field-lbl">Подсказка (хранение / совет)</span>
+          <input id="itHint" class="input" type="text" value="${escapeHtml(item ? item.hint : "")}" placeholder="Опционально">
+        </label>
+        <label class="check-row">
+          <input id="itOpt" type="checkbox" ${item && item.optional ? "checked" : ""}>
+          <span>Опциональная позиция (по умолчанию пропущена)</span>
+        </label>
+        <button type="submit" class="btn-primary">Сохранить</button>
+      </form>
+    `);
+
+    const deptSel = $("itDeptSel");
+    const newWrap = $("itDeptNewWrap");
+    if (!depts.length) { deptSel.value = "__new__"; newWrap.hidden = false; }
+    deptSel.onchange = () => { newWrap.hidden = deptSel.value !== "__new__"; };
+
+    $("itemForm").onsubmit = (e) => {
+      e.preventDefault();
+      const dept = deptSel.value === "__new__" ? ($("itDeptNew").value.trim() || "Разное") : deptSel.value;
+      const saved = M.upsertShoppingItem(state, {
+        id: item ? item.id : null,
+        name: $("itName").value,
+        qty: $("itQty").value,
+        dept,
+        price: $("itPrice").value,
+        hint: $("itHint").value,
+        optional: $("itOpt").checked
+      });
+      if (!saved) return;
+      closeModal();
+      commitChange();
+      showToast(item ? "Товар обновлён" : "Товар добавлен");
+    };
+  }
+
+  // 7. Stores manager
+  function openStoresModal(confirmDeleteId) {
+    const stores = state.shopping.stores;
+    const rows = stores.map((s) => `
+      <div class="list-card">
+        <div class="cycle-edit-sub" style="grid-template-columns:1fr auto;">
+          <input class="input input-sm" data-st-name="${escapeHtml(s.id)}" value="${escapeHtml(s.name)}" aria-label="Название магазина">
+          ${stores.length > 1 ? `<button type="button" class="btn-text-danger" data-st-ask="${escapeHtml(s.id)}">Удалить</button>` : ""}
+        </div>
+        <input class="input input-sm input-mono" data-st-url="${escapeHtml(s.id)}" value="${escapeHtml(s.searchUrl || "")}" placeholder="URL поиска (опц., {q} = запрос)">
+        ${confirmDeleteId === s.id ? `<div class="inline-confirm">
+          <span>Удалить магазин и его цены?</span>
+          <div class="edit-ctrl-group">
+            <button type="button" class="btn-mini" data-st-cancel="1">Нет</button>
+            <button type="button" class="btn-text-danger" data-st-confirm="${escapeHtml(s.id)}">Да</button>
+          </div>
+        </div>` : ""}
+      </div>
+    `).join("");
+
+    openModal("Магазины и вкладки цен", `
+      ${rows}
+      <form id="newStoreForm" class="list-card">
+        <div class="field-lbl">Добавить магазин</div>
+        <input id="nsName" class="input input-sm" placeholder="Например, Лента или У дома" required>
+        <input id="nsUrl" class="input input-sm input-mono" placeholder="URL поиска (опц., {q} = запрос)">
+        <button type="submit" class="btn-secondary" style="min-height:38px;">+ Добавить магазин</button>
+      </form>
+      <button type="button" id="stDoneBtn" class="btn-primary">Готово</button>
+    `);
+
+    $("modalBody").querySelectorAll("[data-st-name]").forEach((el) => {
+      el.onchange = () => { M.updateStore(state, el.dataset.stName, { name: el.value }); commitChange(); };
+    });
+    $("modalBody").querySelectorAll("[data-st-url]").forEach((el) => {
+      el.onchange = () => { M.updateStore(state, el.dataset.stUrl, { searchUrl: el.value }); commitChange(); };
+    });
+    $("modalBody").querySelectorAll("[data-st-ask]").forEach((btn) => {
+      btn.onclick = () => openStoresModal(btn.dataset.stAsk);
+    });
+    $("modalBody").querySelectorAll("[data-st-cancel]").forEach((btn) => {
+      btn.onclick = () => openStoresModal(null);
+    });
+    $("modalBody").querySelectorAll("[data-st-confirm]").forEach((btn) => {
+      btn.onclick = () => {
+        if (M.deleteStore(state, btn.dataset.stConfirm)) {
+          commitChange();
+          showToast("Магазин удалён");
+          openStoresModal(null);
+        }
+      };
+    });
+    $("newStoreForm").onsubmit = (e) => {
+      e.preventDefault();
+      const created = M.addStore(state, { name: $("nsName").value, searchUrl: $("nsUrl").value });
+      if (created) {
+        commitChange();
+        showToast(`Добавлен магазин «${created.name}»`);
+        openStoresModal(null);
+      }
+    };
+    $("stDoneBtn").onclick = closeModal;
+  }
+
+  // 8. Budget modal
+  function openBudgetModal() {
+    const cur = Number(state.profile.budgetLimit) || 4000;
+    openModal("Лимит бюджета", `
+      <form id="budgetForm" class="auth-form">
+        <div class="field">
+          <span class="field-lbl">Недельный лимит, ₽</span>
+          <div class="stepper-row">
+            <button type="button" id="bMinusBtn" class="btn-secondary">−250</button>
+            <input id="bValInp" class="input input-mono" type="text" inputmode="numeric" value="${cur}" style="text-align:center;" required>
+            <button type="button" id="bPlusBtn" class="btn-secondary">+250</button>
+          </div>
+        </div>
+        <button type="submit" class="btn-primary">Сохранить</button>
+      </form>
+    `);
+    const step = (d) => {
+      const v = M.toPosInt($("bValInp").value, cur);
+      $("bValInp").value = String(Math.max(500, v + d));
+    };
+    $("bMinusBtn").onclick = () => step(-250);
+    $("bPlusBtn").onclick = () => step(250);
+    $("budgetForm").onsubmit = (e) => {
+      e.preventDefault();
+      state.profile.budgetLimit = Math.max(500, M.toPosInt($("bValInp").value, cur));
+      closeModal();
+      commitChange();
+      showToast("Лимит обновлён");
+    };
+  }
+
+  // 9. Weight modal
   function openWeightModal() {
     const stats = computeWeekStats();
     const defaultWeek = state.weeks.reduce((acc, w) => (w.weights && w.weights.length ? w.week : acc), 1);
@@ -967,7 +1670,6 @@
         <button type="submit" class="btn-primary">Сохранить</button>
       </form>
     `);
-
     const step = (delta) => {
       const cur = Number($("wValInp").value.trim().replace(",", "."));
       const base = Number.isFinite(cur) && cur > 0 ? cur : (Number(state.profile.startWeight) || 50);
@@ -975,18 +1677,15 @@
     };
     $("wMinusBtn").onclick = () => step(-0.1);
     $("wPlusBtn").onclick = () => step(0.1);
-
     $("weightForm").onsubmit = (e) => {
       e.preventDefault();
-      const raw = $("wValInp").value.trim().replace(",", ".");
-      const num = Number(raw);
+      const num = Number($("wValInp").value.trim().replace(",", "."));
       if (!Number.isFinite(num) || num < 30 || num > 200) {
         $("wErr").textContent = "Введите вес от 30 до 200 кг";
         $("wErr").hidden = false;
         return;
       }
-      const weekNum = Number($("wWeekSel").value);
-      const target = state.weeks.find((w) => w.week === weekNum);
+      const target = state.weeks.find((w) => w.week === Number($("wWeekSel").value));
       if (target) {
         if (!Array.isArray(target.weights)) target.weights = [];
         target.weights.push(Number(num.toFixed(2)));
@@ -997,18 +1696,22 @@
     };
   }
 
+  // 10. Quick price modal (view mode)
   function openPriceModal(item) {
-    const mode = state.shopping.storeMode || "none";
-    const labels = state.shopping.storeLabels || { none: "Без магазина", pyaterochka: "Пятёрочка", magnit: "Магнит" };
+    const mode = state.shopping.storeMode;
+    const storeObj = state.shopping.stores.find((s) => s.id === mode);
     const curPrice = Number(item.prices && item.prices[mode]) || 0;
     const defPrice = Number(item.defaultPrices && item.defaultPrices[mode]) || curPrice;
     const q = encodeURIComponent(item.searchQuery || item.name);
-    const link5 = `https://5ka.ru/search/?text=${q}`;
-    const linkM = `https://magnit.ru/search?term=${q}`;
+
+    const searchLinks = state.shopping.stores
+      .filter((s) => s.searchUrl)
+      .map((s) => `<a class="link-btn" href="${escapeHtml(s.searchUrl.replace("{q}", q))}" target="_blank" rel="noopener noreferrer">${escapeHtml(s.name)}</a>`)
+      .join("");
 
     openModal(item.name, `
       <form id="priceForm" class="auth-form">
-        <div class="app-meta">${escapeHtml(labels[mode] || mode)} · ${escapeHtml(item.qty)}</div>
+        <div class="app-meta">${escapeHtml(storeObj ? storeObj.name : "")} · ${escapeHtml(item.qty)}</div>
         <div class="field">
           <span class="field-lbl">Цена, ₽</span>
           <div class="stepper-row">
@@ -1022,25 +1725,20 @@
           <button type="button" id="pResetBtn" class="btn-secondary">База (${defPrice} ₽)</button>
         </div>
         ${item.optional ? `<button type="button" id="pOptToggleBtn" class="btn-secondary">${item.status === "buy" ? "Убрать из покупки" : "Включить в покупку"}</button>` : ""}
-        <div class="btn-row">
-          <a class="link-btn" href="${link5}" target="_blank" rel="noopener noreferrer">Пятёрочка</a>
-          <a class="link-btn" href="${linkM}" target="_blank" rel="noopener noreferrer">Магнит</a>
-        </div>
+        ${searchLinks ? `<div class="btn-row">${searchLinks}</div>` : ""}
       </form>
     `);
 
     const stepPrice = (delta) => {
-      const cur = Number($("pValInp").value.trim().replace(",", "."));
-      const base = Number.isFinite(cur) ? cur : curPrice;
-      $("pValInp").value = String(Math.max(0, Math.round(base + delta)));
+      $("pValInp").value = String(Math.max(0, M.toPosInt($("pValInp").value, curPrice) + delta));
     };
     $("pMinusBtn").onclick = () => stepPrice(-10);
     $("pPlusBtn").onclick = () => stepPrice(10);
 
     $("priceForm").onsubmit = (e) => {
       e.preventDefault();
-      const val = Math.round(Number($("pValInp").value.trim().replace(",", ".")));
-      if (!Number.isFinite(val) || val < 0 || val > 50000) return;
+      const val = M.toPosInt($("pValInp").value, curPrice);
+      if (val > 50000) return;
       if (!item.prices) item.prices = {};
       item.prices[mode] = val;
       if (item.optional && item.status === "skip" && val > 0) item.status = "buy";
@@ -1064,6 +1762,7 @@
     }
   }
 
+  // 11. Settings modal
   function openSettingsModal() {
     const theme = localStorage.getItem(LS_THEME) || "auto";
     openModal("Настройки", `
@@ -1078,17 +1777,22 @@
         <button type="button" id="mPushBtn" class="btn-secondary">Сохранить</button>
       </div>
 
+      <div class="btn-row">
+        <button type="button" id="mCycleBtn" class="btn-secondary">График цикла</button>
+        <button type="button" id="mMenusBtn" class="btn-secondary">Шаблоны меню</button>
+      </div>
+
+      <div class="btn-row">
+        <button type="button" id="mStoresBtn" class="btn-secondary">Магазины</button>
+        <button type="button" id="mSwapsBtn" class="btn-secondary">Замены</button>
+      </div>
+
       <label class="field">
         <span class="field-lbl">Текущая фаза питания</span>
         <select id="mPhaseSel" class="input">
-          <option value="1" ${state.profile.phase === 1 ? "selected" : ""}>Фаза 1 (нед. 1–2, ~2 070 ккал)</option>
-          <option value="2" ${state.profile.phase === 2 ? "selected" : ""}>Фаза 2 (нед. 3+, ~2 440 ккал)</option>
+          <option value="1" ${state.profile.phase === 1 ? "selected" : ""}>Фаза 1 (мягкий старт)</option>
+          <option value="2" ${state.profile.phase === 2 ? "selected" : ""}>Фаза 2 (основной цикл)</option>
         </select>
-      </label>
-
-      <label class="field">
-        <span class="field-lbl">Дата дня В1 (старт цикла 4/2)</span>
-        <input id="mCycleDate" class="input input-mono" type="date" value="${escapeHtml(state.profile.cycleStartDate || toIsoDate(new Date()))}">
       </label>
 
       <label class="field">
@@ -1117,19 +1821,12 @@
       if (ok) showToast("Сохранено в GitHub");
       closeModal();
     };
-    $("mPhaseSel").onchange = (e) => {
-      state.profile.phase = Number(e.target.value);
-      commitChange();
-    };
-    $("mCycleDate").onchange = (e) => {
-      if (e.target.value) {
-        state.profile.cycleStartDate = e.target.value;
-        commitChange();
-      }
-    };
-    $("mThemeSel").onchange = (e) => {
-      applyTheme(e.target.value);
-    };
+    $("mCycleBtn").onclick = openCycleModal;
+    $("mMenusBtn").onclick = () => openMenusModal(null);
+    $("mStoresBtn").onclick = () => openStoresModal(null);
+    $("mSwapsBtn").onclick = () => openSwapsModal(null);
+    $("mPhaseSel").onchange = (e) => { state.profile.phase = Number(e.target.value); commitChange(); };
+    $("mThemeSel").onchange = (e) => { applyTheme(e.target.value); };
     $("mExportBtn").onclick = () => {
       const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json;charset=utf-8" });
       const url = URL.createObjectURL(blob);
@@ -1143,10 +1840,9 @@
       const file = e.target.files && e.target.files[0];
       if (!file) return;
       try {
-        const text = await file.text();
-        const parsed = JSON.parse(text);
+        const parsed = JSON.parse(await file.text());
         if (!parsed.menus || !parsed.shopping) throw new Error("Неверный JSON");
-        state = parsed;
+        state = M.migrateState(parsed);
         closeModal();
         commitChange();
         showToast("Данные импортированы");
@@ -1179,7 +1875,7 @@
 
     $("authForm").onsubmit = async (e) => {
       e.preventDefault();
-      const parsed = normalizeRepoInput($("authOwner").value, $("authRepo").value);
+      const parsed = M.normalizeRepoInput($("authOwner").value, $("authRepo").value);
       const token = $("authToken").value.trim().replace(/\s+/g, "");
       $("authOwner").value = parsed.owner;
       $("authRepo").value = parsed.repo;
@@ -1209,11 +1905,16 @@
     document.querySelectorAll(".nav-item").forEach((btn) => {
       btn.onclick = () => {
         activeTab = btn.dataset.tab;
+        editMode = false;
         renderApp();
         window.scrollTo({ top: 0, behavior: "instant" });
       };
     });
 
+    $("editModeBtn").onclick = () => {
+      editMode = !editMode;
+      renderApp();
+    };
     $("syncBtn").onclick = () => {
       if (pendingSync) pushToGitHub(false).then((ok) => ok && showToast("Сохранено в облако"));
       else pullFromGitHub(false).catch(() => {});
@@ -1226,11 +1927,11 @@
 
     window.addEventListener("online", () => {
       if (config && pendingSync) pushToGitHub(false);
-      else updateSyncIcon();
+      else updateHeaderControls();
     });
     window.addEventListener("offline", () => {
       syncStatus = "offline";
-      updateSyncIcon();
+      updateHeaderControls();
     });
 
     if ("serviceWorker" in navigator) {
