@@ -44,6 +44,64 @@
       .replace(/'/g, "&#39;");
   }
 
+  function renderMealThumb(meal, index, cls) {
+    const src = M.resolveMealImageSrc(meal, index);
+    if (!src) return "";
+    return `<img class="${cls}" src="${escapeHtml(src)}" alt="" loading="lazy" onerror="this.closest('.meal,.meal-edit-row')?.classList.add('no-img');this.remove();">`;
+  }
+
+  function buildImagePickerHtml(selectedId, customUrl) {
+    const tiles = M.MEAL_IMAGES.map((img) => `
+      <button type="button" class="img-tile ${selectedId === img.id ? "active" : ""}" data-img-pick="${img.id}" title="${escapeHtml(img.label)}" aria-label="${escapeHtml(img.label)}" aria-pressed="${selectedId === img.id}">
+        <img src="${escapeHtml(img.src)}" alt="">
+      </button>
+    `).join("");
+    const noneTile = `<button type="button" class="img-tile ${selectedId === "none" ? "active" : ""}" data-img-pick="none" title="Без картинки" aria-label="Без картинки" aria-pressed="${selectedId === "none"}">Без</button>`;
+    return `
+      <div class="field">
+        <span class="field-lbl">Иллюстрация</span>
+        <div class="img-picker">${tiles}${noneTile}</div>
+        <input id="imgCustomUrl" class="input input-sm input-mono" type="url" value="${escapeHtml(customUrl || "")}" placeholder="Или своя https:// ссылка на фото">
+        <span class="img-picker-note">Если не выбирать, подберётся автоматически по названию</span>
+      </div>`;
+  }
+
+  function bindImagePicker(container, pickerState) {
+    const urlInp = container.querySelector("#imgCustomUrl");
+    const syncActive = () => {
+      container.querySelectorAll("[data-img-pick]").forEach((btn) => {
+        const on = btn.dataset.imgPick === pickerState.value;
+        btn.classList.toggle("active", on);
+        btn.setAttribute("aria-pressed", String(on));
+      });
+    };
+    container.querySelectorAll("[data-img-pick]").forEach((btn) => {
+      btn.onclick = () => {
+        pickerState.value = btn.dataset.imgPick;
+        if (urlInp) urlInp.value = "";
+        syncActive();
+      };
+    });
+    if (urlInp) {
+      urlInp.addEventListener("input", () => {
+        const raw = urlInp.value.trim();
+        if (raw) {
+          pickerState.value = "";
+          syncActive();
+        }
+      });
+    }
+  }
+
+  function getPickedImageValue(container, pickerState) {
+    const urlInp = container.querySelector("#imgCustomUrl");
+    const rawUrl = urlInp ? urlInp.value.trim() : "";
+    if (rawUrl) {
+      return M.isSafeImageUrl(rawUrl) ? rawUrl : null;
+    }
+    return pickerState.value || "";
+  }
+
   function toIsoDate(date) {
     const y = date.getFullYear();
     const m = String(date.getMonth() + 1).padStart(2, "0");
@@ -487,7 +545,7 @@
       const isLast = i === filled.length - 1;
       nodes += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${isLast ? 5 : 4}" fill="${isLast ? "var(--accent)" : "var(--surface)"}" stroke="var(--accent)" stroke-width="2"/>`;
       if (i % labelStep === 0 || isLast) {
-        nodes += `<text x="${cx.toFixed(1)}" y="${(cy - 10).toFixed(1)}" text-anchor="middle" font-family="var(--font-mono)" font-size="10.5" font-weight="${isLast ? "500" : "400"}" fill="${isLast ? "var(--accent-text)" : "var(--text)"}">${d.avg.toFixed(1)}</text>`;
+        nodes += `<text x="${cx.toFixed(1)}" y="${(cy - 10).toFixed(1)}" text-anchor="middle" font-family="var(--font-mono)" font-size="10.5" font-weight="${isLast ? "500" : "400"}" fill="${isLast ? "var(--text)" : "var(--text-2)"}">${d.avg.toFixed(1)}</text>`;
         nodes += `<text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle" font-family="var(--font-mono)" font-size="10.5" fill="${isLast ? "var(--text)" : "var(--text-3)"}">Н${d.week}</text>`;
       }
     });
@@ -593,11 +651,16 @@
     // Template meals list (view vs edit)
     const mealCards = menu.meals.length
       ? menu.meals.map((m, i) => {
+          const thumbHtml = renderMealThumb(m, i, "meal-thumb");
+          const editThumbHtml = renderMealThumb(m, i, "meal-edit-thumb");
           if (editMode) {
             return `<div class="meal-edit-row">
               <button type="button" class="meal-edit-main" data-edit-meal="${escapeHtml(m.id)}">
-                <span class="meal-name">${escapeHtml(m.name)}</span>
-                <span class="meal-edit-meta">${m.time ? `${escapeHtml(m.time)} · ` : ""}${fmtInt(m.kcal)} ккал · ${m.p}/${m.f}/${m.c}</span>
+                ${editThumbHtml}
+                <span class="meal-edit-text">
+                  <span class="meal-name">${escapeHtml(m.name)}</span>
+                  <span class="meal-edit-meta">${m.time ? `${escapeHtml(m.time)} · ` : ""}${fmtInt(m.kcal)} ккал · ${m.p}/${m.f}/${m.c}</span>
+                </span>
               </button>
               <div class="edit-ctrl-group">
                 <button type="button" class="mini-icon-btn" data-move-meal="${escapeHtml(m.id)}" data-dir="-1" aria-label="Выше" ${i === 0 ? "disabled" : ""}>${ICON_UP}</button>
@@ -608,14 +671,17 @@
           }
           const done = doneSet.has(m.id);
           const isNext = !done && i === firstUnchecked;
-          return `<button type="button" class="meal ${done ? "done" : ""} ${isNext ? "next" : ""}" data-meal-id="${escapeHtml(m.id)}">
+          return `<button type="button" class="meal ${thumbHtml ? "" : "no-img"} ${done ? "done" : ""} ${isNext ? "next" : ""}" data-meal-id="${escapeHtml(m.id)}">
             <span class="chk ${done ? "checked" : ""}" aria-hidden="true">${ICON_CHECK}</span>
-            <span class="meal-time">${escapeHtml(m.time || "—")}</span>
+            ${thumbHtml}
             <span class="meal-mid">
-              <span class="meal-name">${escapeHtml(m.name)}${isNext ? `<span class="meal-next-note">Следующий</span>` : ""}</span>
+              <span class="meal-name">${escapeHtml(m.name)}${isNext ? `<span class="meal-next-note">Далее</span>` : ""}</span>
               ${m.desc ? `<span class="meal-desc">${escapeHtml(m.desc)}</span>` : ""}
             </span>
-            <span class="meal-kcal">${fmtInt(m.kcal)}</span>
+            <span class="meal-right">
+              <span class="meal-kcal">${fmtInt(m.kcal)}</span>
+              ${m.time ? `<span class="meal-time">${escapeHtml(m.time)}</span>` : ""}
+            </span>
           </button>`;
         }).join("")
       : `<div class="empty-state">В этом шаблоне пока нет приёмов пищи</div>`;
@@ -626,23 +692,31 @@
       <div class="meal-list">
         ${extras.map((em) => {
           const done = em.done !== false;
+          const thumbHtml = renderMealThumb(em, 4, "meal-thumb");
+          const editThumbHtml = renderMealThumb(em, 4, "meal-edit-thumb");
           if (editMode) {
             return `<div class="meal-edit-row">
               <div class="meal-edit-main">
-                <span class="meal-name">${escapeHtml(em.name)}</span>
-                <span class="meal-edit-meta">${em.time ? `${escapeHtml(em.time)} · ` : ""}${fmtInt(em.kcal)} ккал · ${em.p}/${em.f}/${em.c}</span>
+                ${editThumbHtml}
+                <span class="meal-edit-text">
+                  <span class="meal-name">${escapeHtml(em.name)}</span>
+                  <span class="meal-edit-meta">${em.time ? `${escapeHtml(em.time)} · ` : ""}${fmtInt(em.kcal)} ккал · ${em.p}/${em.f}/${em.c}</span>
+                </span>
               </div>
               <button type="button" class="mini-icon-btn danger" data-del-extra="${escapeHtml(em.id)}" aria-label="Удалить">${ICON_TRASH}</button>
             </div>`;
           }
-          return `<div class="meal ${done ? "done" : ""}" style="grid-template-columns:20px 44px minmax(0,1fr) auto 28px;align-items:center;">
+          return `<div class="meal meal-extra ${thumbHtml ? "" : "no-img"} ${done ? "done" : ""}">
             <button type="button" class="chk ${done ? "checked" : ""}" data-toggle-extra="${escapeHtml(em.id)}" aria-label="Отметить">${ICON_CHECK}</button>
-            <span class="meal-time">${escapeHtml(em.time || "—")}</span>
+            ${thumbHtml}
             <button type="button" class="meal-mid" style="text-align:left;" data-toggle-extra="${escapeHtml(em.id)}">
               <span class="meal-name">${escapeHtml(em.name)}</span>
               ${em.desc ? `<span class="meal-desc">${escapeHtml(em.desc)}</span>` : ""}
             </button>
-            <span class="meal-kcal">${fmtInt(em.kcal)}</span>
+            <span class="meal-right">
+              <span class="meal-kcal">${fmtInt(em.kcal)}</span>
+              ${em.time ? `<span class="meal-time">${escapeHtml(em.time)}</span>` : ""}
+            </span>
             <button type="button" class="mini-icon-btn" style="width:28px;height:28px;" data-del-extra="${escapeHtml(em.id)}" aria-label="Удалить">${ICON_X}</button>
           </div>`;
         }).join("")}
@@ -693,7 +767,7 @@
       <div class="card">
         <div class="progress-head">
           <span class="progress-title">Калории за день</span>
-          <span class="progress-val">${fmtInt(eatenKcal)} / ${fmtInt(menu.kcal)} ккал</span>
+          <span class="progress-val"><span class="progress-kcal">${fmtInt(eatenKcal)}</span><span class="progress-total"> / ${fmtInt(menu.kcal)} ккал</span></span>
         </div>
         <div class="bar-track"><div class="bar-fill" style="transform:scaleX(${ratio.toFixed(4)})"></div></div>
         <div class="macro-row">
@@ -983,7 +1057,7 @@
       <div class="card">
         <div class="progress-head">
           <span class="progress-title">Прогноз чека (${buyCount} из ${baseCount} баз.)</span>
-          <span class="progress-val">${fmtInt(total)} ₽</span>
+          <span class="progress-val"><span class="progress-kcal">${fmtInt(total)}</span><span class="progress-total"> ₽</span></span>
         </div>
         <div class="bar-track"><div class="bar-fill" style="transform:scaleX(${ratio.toFixed(4)})"></div></div>
         <div class="macro-row">
@@ -1101,12 +1175,25 @@
       <form id="extraMealForm" class="auth-form">
         <label class="field">
           <span class="field-lbl">Название</span>
-          <input id="emName" class="input" type="text" placeholder="Например, Творог с бананом" required>
+          <input id="emName" class="input" type="text" placeholder="Например, Шоколад или Творог с бананом" required>
         </label>
+        <div class="seg seg-2" role="tablist" aria-label="Режим расчёта">
+          <button type="button" class="seg-btn active" data-em-mode="per100">По весу (на 100 г)</button>
+          <button type="button" class="seg-btn" data-em-mode="portion">За порцию</button>
+        </div>
+        <div id="emGramsBlock" class="field">
+          <span class="field-lbl">Вес порции, г</span>
+          <div class="weight-input-row">
+            <input id="emGrams" class="input input-mono input-sm" type="text" inputmode="decimal" placeholder="100">
+            <div class="gram-presets">
+              ${[50, 100, 150, 200].map((g) => `<button type="button" class="gram-chip" data-gram-preset="${g}">${g}</button>`).join("")}
+            </div>
+          </div>
+        </div>
         <div class="cycle-edit-sub">
           <label class="field">
-            <span class="field-lbl">Ккал</span>
-            <input id="emKcal" class="input input-mono" type="text" inputmode="numeric" placeholder="Авто из Б/Ж/У">
+            <span id="emKcalLbl" class="field-lbl">Ккал / 100 г</span>
+            <input id="emKcal" class="input input-mono" type="text" inputmode="decimal" placeholder="Авто из Б/Ж/У">
           </label>
           <label class="field">
             <span class="field-lbl">Время (опц.)</span>
@@ -1114,14 +1201,19 @@
           </label>
         </div>
         <div class="macros-grid">
-          <label class="field"><span class="field-lbl">Белки, г</span><input id="emP" class="input input-mono input-sm" type="text" inputmode="numeric" placeholder="0"></label>
-          <label class="field"><span class="field-lbl">Жиры, г</span><input id="emF" class="input input-mono input-sm" type="text" inputmode="numeric" placeholder="0"></label>
-          <label class="field"><span class="field-lbl">Угл., г</span><input id="emC" class="input input-mono input-sm" type="text" inputmode="numeric" placeholder="0"></label>
+          <label class="field"><span id="emPLbl" class="field-lbl">Б / 100 г</span><input id="emP" class="input input-mono input-sm" type="text" inputmode="decimal" placeholder="0"></label>
+          <label class="field"><span id="emFLbl" class="field-lbl">Ж / 100 г</span><input id="emF" class="input input-mono input-sm" type="text" inputmode="decimal" placeholder="0"></label>
+          <label class="field"><span id="emCLbl" class="field-lbl">У / 100 г</span><input id="emC" class="input input-mono input-sm" type="text" inputmode="decimal" placeholder="0"></label>
+        </div>
+        <div id="emCalcPreview" class="calc-preview">
+          <span id="emCalcLbl" class="calc-preview-lbl">Итого за порцию</span>
+          <span id="emCalcVal" class="calc-preview-val">—</span>
         </div>
         <label class="field">
           <span class="field-lbl">Состав (опц.)</span>
           <input id="emDesc" class="input" type="text" placeholder="Короткое описание">
         </label>
+        ${buildImagePickerHtml("", "")}
         <label class="check-row">
           <input id="emSaveQuick" type="checkbox">
           <span>Сохранить в «Быстрые блюда»</span>
@@ -1131,7 +1223,68 @@
       </form>
     `);
 
-    bindAutoKcal("emP", "emF", "emC", "emKcal");
+    const emPickerState = { value: "" };
+    let emMode = "per100";
+    bindImagePicker($("modalBody"), emPickerState);
+
+    const updateEmCalc = () => {
+      const pEl = $("emP"), fEl = $("emF"), cEl = $("emC"), kEl = $("emKcal"), gEl = $("emGrams");
+      const pv = pEl.value.trim(), fv = fEl.value.trim(), cv = cEl.value.trim(), kv = kEl.value.trim();
+      if (!kv && (pv || fv || cv)) {
+        kEl.placeholder = String(M.calcKcalFromMacros(pv, fv, cv));
+      } else {
+        kEl.placeholder = "Авто из Б/Ж/У";
+      }
+
+      const isPer100 = emMode === "per100";
+      $("emGramsBlock").hidden = !isPer100;
+      $("emCalcPreview").hidden = !isPer100;
+      $("emKcalLbl").textContent = isPer100 ? "Ккал / 100 г" : "Ккал";
+      $("emPLbl").textContent = isPer100 ? "Б / 100 г" : "Белки, г";
+      $("emFLbl").textContent = isPer100 ? "Ж / 100 г" : "Жиры, г";
+      $("emCLbl").textContent = isPer100 ? "У / 100 г" : "Угл., г";
+
+      const curG = M.toNum(gEl.value, 0);
+      $("modalBody").querySelectorAll("[data-gram-preset]").forEach((btn) => {
+        btn.classList.toggle("active", gEl.value.trim() !== "" && Math.abs(curG - Number(btn.dataset.gramPreset)) < 0.01);
+      });
+
+      if (!isPer100) return;
+      const res = M.calcScaledMacros({
+        grams: gEl.value,
+        kcalPer100: kv,
+        pPer100: pv,
+        fPer100: fv,
+        cPer100: cv
+      });
+      if (res.grams > 0 && res.kcal > 0) {
+        $("emCalcLbl").textContent = `Итого за ${String(res.grams).replace(".", ",")} г`;
+        $("emCalcVal").textContent = `${fmtInt(res.kcal)} ккал · ${res.p}/${res.f}/${res.c}`;
+      } else {
+        $("emCalcLbl").textContent = "Итого за порцию";
+        $("emCalcVal").textContent = "—";
+      }
+    };
+
+    $("modalBody").querySelectorAll("[data-em-mode]").forEach((btn) => {
+      btn.onclick = () => {
+        emMode = btn.dataset.emMode;
+        $("modalBody").querySelectorAll("[data-em-mode]").forEach((b) => {
+          b.classList.toggle("active", b.dataset.emMode === emMode);
+        });
+        updateEmCalc();
+      };
+    });
+    $("modalBody").querySelectorAll("[data-gram-preset]").forEach((btn) => {
+      btn.onclick = () => {
+        $("emGrams").value = btn.dataset.gramPreset;
+        updateEmCalc();
+      };
+    });
+    ["emGrams", "emKcal", "emP", "emF", "emC"].forEach((id) => {
+      $(id).addEventListener("input", updateEmCalc);
+    });
+    updateEmCalc();
 
     $("modalBody").querySelectorAll("[data-qm-add]").forEach((btn) => {
       btn.onclick = () => {
@@ -1156,18 +1309,61 @@
 
     $("extraMealForm").onsubmit = (e) => {
       e.preventDefault();
+      $("emErr").hidden = true;
       const name = $("emName").value.trim();
       const p = $("emP").value.trim();
       const f = $("emF").value.trim();
       const c = $("emC").value.trim();
       const kcalRaw = $("emKcal").value.trim();
-      const kcal = kcalRaw === "" ? M.calcKcalFromMacros(p, f, c) : M.toPosInt(kcalRaw, 0);
-      if (!name || kcal <= 0) {
-        $("emErr").textContent = "Укажите название и калории (или Б/Ж/У)";
+      const rawDesc = $("emDesc").value.trim();
+      let finalKcal = 0, finalP = 0, finalF = 0, finalC = 0, finalDesc = rawDesc, finalGrams;
+
+      if (emMode === "per100") {
+        const gramsVal = M.toNum($("emGrams").value, 0);
+        if (!name || gramsVal <= 0) {
+          $("emErr").textContent = "Укажите вес порции в граммах";
+          $("emErr").hidden = false;
+          return;
+        }
+        const scaled = M.calcScaledMacros({
+          grams: gramsVal,
+          kcalPer100: kcalRaw,
+          pPer100: p,
+          fPer100: f,
+          cPer100: c
+        });
+        if (scaled.kcal <= 0) {
+          $("emErr").textContent = "Укажите калории или Б/Ж/У на 100 г";
+          $("emErr").hidden = false;
+          return;
+        }
+        finalKcal = scaled.kcal;
+        finalP = scaled.p;
+        finalF = scaled.f;
+        finalC = scaled.c;
+        finalGrams = scaled.grams;
+        const gramsText = `${String(scaled.grams).replace(".", ",")} г`;
+        finalDesc = rawDesc ? `${gramsText} · ${rawDesc}` : gramsText;
+      } else {
+        finalKcal = kcalRaw === "" ? M.calcKcalFromMacros(p, f, c) : M.toPosInt(kcalRaw, 0);
+        if (!name || finalKcal <= 0) {
+          $("emErr").textContent = "Укажите название и калории (или Б/Ж/У)";
+          $("emErr").hidden = false;
+          return;
+        }
+        finalP = M.toPosInt(p, 0);
+        finalF = M.toPosInt(f, 0);
+        finalC = M.toPosInt(c, 0);
+      }
+
+      const pickedImg = getPickedImageValue($("modalBody"), emPickerState);
+      if (pickedImg === null) {
+        $("emErr").textContent = "Ссылка на картинку должна начинаться с https://";
         $("emErr").hidden = false;
         return;
       }
-      const mealData = { name, time: $("emTime").value, desc: $("emDesc").value, kcal, p, f, c };
+      const mealData = { name, time: $("emTime").value, desc: finalDesc, image: pickedImg, kcal: finalKcal, p: finalP, f: finalF, c: finalC };
+      if (finalGrams !== undefined) mealData.grams = finalGrams;
       M.addExtraMeal(state, selectedDate, mealData);
       if ($("emSaveQuick").checked) M.saveQuickMeal(state, mealData);
       closeModal();
@@ -1179,6 +1375,9 @@
   // 2. Template meal editor
   function openTemplateMealModal(menuKey, meal) {
     const isNew = !meal;
+    const rawImg = meal && typeof meal.image === "string" ? meal.image : "";
+    const isCustomUrl = rawImg && M.isSafeImageUrl(rawImg);
+    const initialPick = isCustomUrl ? "" : rawImg;
     openModal(isNew ? "Новый приём в шаблон" : "Изменить приём", `
       <form id="tplMealForm" class="auth-form">
         <label class="field">
@@ -1204,6 +1403,7 @@
           <span class="field-lbl">Состав (опц.)</span>
           <input id="tmDesc" class="input" type="text" value="${escapeHtml(meal ? meal.desc : "")}" placeholder="Короткое описание и граммовки">
         </label>
+        ${buildImagePickerHtml(initialPick, isCustomUrl ? rawImg : "")}
         <label class="check-row">
           <input id="tmSaveQuick" type="checkbox">
           <span>Также сохранить в «Быстрые блюда»</span>
@@ -1213,6 +1413,8 @@
       </form>
     `);
 
+    const tmPickerState = { value: initialPick };
+    bindImagePicker($("modalBody"), tmPickerState);
     bindAutoKcal("tmP", "tmF", "tmC", "tmKcal");
 
     $("tplMealForm").onsubmit = (e) => {
@@ -1226,7 +1428,13 @@
         $("tmErr").hidden = false;
         return;
       }
-      const payload = { id: meal ? meal.id : null, name, time: $("tmTime").value, desc: $("tmDesc").value, kcal, p, f, c };
+      const pickedImg = getPickedImageValue($("modalBody"), tmPickerState);
+      if (pickedImg === null) {
+        $("tmErr").textContent = "Ссылка на картинку должна начинаться с https://";
+        $("tmErr").hidden = false;
+        return;
+      }
+      const payload = { id: meal ? meal.id : null, name, time: $("tmTime").value, desc: $("tmDesc").value, image: pickedImg, kcal, p, f, c };
       M.upsertTemplateMeal(state, menuKey, payload);
       if ($("tmSaveQuick").checked) M.saveQuickMeal(state, payload);
       closeModal();

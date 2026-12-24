@@ -1,4 +1,4 @@
-const CACHE_NAME = "food-pwa-shell-v3";
+const CACHE_NAME = "food-pwa-shell-v4";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -6,7 +6,13 @@ const SHELL_ASSETS = [
   "./model.js",
   "./app.js",
   "./manifest.webmanifest",
-  "./icon.svg"
+  "./icon.svg",
+  "./assets/hero_cover.webp",
+  "./assets/breakfast.webp",
+  "./assets/lunch.webp",
+  "./assets/dinner.webp",
+  "./assets/shake.webp",
+  "./assets/snack.webp"
 ];
 
 self.addEventListener("install", (event) => {

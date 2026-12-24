@@ -12,6 +12,60 @@
     magnit: "https://magnit.ru/search?term={q}"
   };
 
+  const MEAL_IMAGES = [
+    { id: "breakfast", label: "Завтрак", src: "./assets/breakfast.webp" },
+    { id: "lunch",     label: "Обед",    src: "./assets/lunch.webp" },
+    { id: "dinner",    label: "Ужин",    src: "./assets/dinner.webp" },
+    { id: "shake",     label: "Коктейль", src: "./assets/shake.webp" },
+    { id: "snack",     label: "Перекус", src: "./assets/snack.webp" }
+  ];
+
+  const MEAL_IMAGE_MAP = MEAL_IMAGES.reduce((acc, item) => {
+    acc[item.id] = item.src;
+    return acc;
+  }, {});
+
+  function isSafeImageUrl(url) {
+    const val = String(url || "").trim();
+    if (!val || val.length > 512) return false;
+    if (/[\s\u0000-\u001f]/.test(val)) return false;
+    try {
+      const parsed = new URL(val);
+      return parsed.protocol === "https:";
+    } catch {
+      return false;
+    }
+  }
+
+  function sanitizeMealImage(raw) {
+    const val = String(raw || "").trim();
+    if (!val) return "";
+    if (val === "none") return "none";
+    if (MEAL_IMAGE_MAP[val]) return val;
+    if (isSafeImageUrl(val)) return val;
+    return "";
+  }
+
+  function resolveMealImageSrc(meal, index) {
+    const explicit = meal && typeof meal.image === "string" ? meal.image.trim() : "";
+    if (explicit === "none") return "";
+    if (explicit && MEAL_IMAGE_MAP[explicit]) return MEAL_IMAGE_MAP[explicit];
+    if (explicit && isSafeImageUrl(explicit)) return explicit;
+
+    const name = String((meal && meal.name) || "").toLowerCase();
+    if (/(завтрак|каш[аиеу]|овсян|омлет|яйц|сырник)/u.test(name)) return MEAL_IMAGE_MAP.breakfast;
+    if (/(коктейл|шейк|смузи|протеин|банан\s*\+|молок)/u.test(name)) return MEAL_IMAGE_MAP.shake;
+    if (/(перекус|творог|яблок|йогурт|кефир|орех)/u.test(name)) return MEAL_IMAGE_MAP.snack;
+    if (/(обед|суп|рис|греч|куриц|рыб|филе)/u.test(name)) return MEAL_IMAGE_MAP.lunch;
+    if (/(ужин|вечер|смен|паст|макарон|мяс|говядин|индейк)/u.test(name)) return MEAL_IMAGE_MAP.dinner;
+
+    const order = ["breakfast", "lunch", "dinner", "shake"];
+    if (typeof index === "number" && index >= 0 && index < order.length) {
+      return MEAL_IMAGE_MAP[order[index]];
+    }
+    return MEAL_IMAGE_MAP.snack;
+  }
+
   function uid(prefix) {
     return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   }
@@ -27,6 +81,27 @@
 
   function calcKcalFromMacros(p, f, c) {
     return Math.max(0, Math.round(toNum(p, 0) * 4 + toNum(f, 0) * 9 + toNum(c, 0) * 4));
+  }
+
+  function calcScaledMacros(input) {
+    const src = input && typeof input === "object" ? input : {};
+    const g = Math.max(0, toNum(src.grams, 0));
+    const p100 = Math.max(0, toNum(src.pPer100, 0));
+    const f100 = Math.max(0, toNum(src.fPer100, 0));
+    const c100 = Math.max(0, toNum(src.cPer100, 0));
+    const kRaw = String(src.kcalPer100 ?? "").trim();
+    const k100 = kRaw === ""
+      ? Math.max(0, p100 * 4 + f100 * 9 + c100 * 4)
+      : Math.max(0, toNum(kRaw, 0));
+    const factor = g / 100;
+    return {
+      grams: Math.round(g * 10) / 10,
+      kcal: Math.max(0, Math.round(k100 * factor)),
+      p: Math.max(0, Math.round(p100 * factor)),
+      f: Math.max(0, Math.round(f100 * factor)),
+      c: Math.max(0, Math.round(c100 * factor)),
+      kcalPer100: Math.round(k100)
+    };
   }
 
   function normalizeRepoInput(rawOwner, rawRepo) {
@@ -142,6 +217,7 @@
         if (typeof meal.time !== "string") meal.time = "";
         if (typeof meal.name !== "string") meal.name = "Приём";
         if (typeof meal.desc !== "string") meal.desc = "";
+        meal.image = sanitizeMealImage(meal.image);
       });
       recalcMenuTotals(m);
     });
@@ -208,6 +284,7 @@
         em.done = em.done !== false;
         if (typeof em.time !== "string") em.time = "";
         if (typeof em.desc !== "string") em.desc = "";
+        em.image = sanitizeMealImage(em.image);
       });
       if (typeof log.waterMl !== "number") log.waterMl = 0;
       log.creatine = Boolean(log.creatine);
@@ -226,6 +303,7 @@
         qm.c = toPosInt(qm.c, 0);
         if (typeof qm.time !== "string") qm.time = "";
         if (typeof qm.desc !== "string") qm.desc = "";
+        qm.image = sanitizeMealImage(qm.image);
       });
     }
 
@@ -343,15 +421,19 @@
     const c = toPosInt(input.c, 0);
     const kcalRaw = String(input.kcal ?? "").trim();
     const kcal = kcalRaw === "" ? calcKcalFromMacros(p, f, c) : toPosInt(kcalRaw, 0);
-    return {
+    const out = {
       time: String(input.time || "").trim(),
       name: String(input.name || "").trim(),
       desc: String(input.desc || "").trim(),
+      image: sanitizeMealImage(input.image),
       kcal,
       p,
       f,
       c
     };
+    const g = toNum(input.grams, 0);
+    if (g > 0) out.grams = Math.round(g * 10) / 10;
+    return out;
   }
 
   function upsertTemplateMeal(state, menuKey, mealObj) {
@@ -680,10 +762,15 @@
   }
 
   return {
+    MEAL_IMAGES,
+    isSafeImageUrl,
+    sanitizeMealImage,
+    resolveMealImageSrc,
     uid,
     toNum,
     toPosInt,
     calcKcalFromMacros,
+    calcScaledMacros,
     normalizeRepoInput,
     recalcMenuTotals,
     getMenuKeys,
