@@ -1,0 +1,20 @@
+{
+  "name": "Личный трекер питания",
+  "short_name": "Питание",
+  "description": "Приватный мобильный трекер питания, веса и списка покупок с синхронизацией через GitHub.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#eef1f5",
+  "theme_color": "#2c5d8f",
+  "lang": "ru",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
