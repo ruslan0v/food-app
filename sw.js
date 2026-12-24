@@ -1,4 +1,4 @@
-const CACHE_NAME = "food-pwa-shell-v1";
+const CACHE_NAME = "food-pwa-shell-v2";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -28,16 +28,14 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET" || url.hostname === "api.github.com" || url.origin !== self.location.origin) {
     return;
   }
+  // Network-first for shell files so updates appear immediately
   event.respondWith(
-    caches.match(req).then((cached) => {
-      const network = fetch(req).then((res) => {
-        if (res && res.status === 200) {
-          const copy = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
-        }
-        return res;
-      }).catch(() => cached);
-      return cached || network;
-    })
+    fetch(req).then((res) => {
+      if (res && res.status === 200) {
+        const copy = res.clone();
+        caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
+      }
+      return res;
+    }).catch(() => caches.match(req))
   );
 });
