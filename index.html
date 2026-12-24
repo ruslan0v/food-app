@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#2c5d8f" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#161b22" media="(prefers-color-scheme: dark)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Питание">
+  <title>Трекер питания</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./icon.svg">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Экран входа (показывается, пока не подключён приватный репозиторий) -->
+    <section id="authView" class="auth-view" aria-label="Вход в приватное хранилище">
+      <div class="auth-card">
+        <div class="auth-brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <rect x="4" y="4" width="16" height="16" rx="4" stroke="currentColor" stroke-width="2"/>
+              <path d="M8 12.5l2.7 2.7L16.5 9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+          <div>
+            <h1 class="auth-title">Личный трекер питания</h1>
+            <p class="auth-sub">Все данные хранятся в вашем приватном репозитории GitHub</p>
+          </div>
+        </div>
+
+        <form id="authForm" class="auth-form" autocomplete="off">
+          <label class="field">
+            <span class="field-lbl">Логин GitHub (owner)</span>
+            <input id="authOwner" class="input" type="text" placeholder="username" required autocapitalize="none" spellcheck="false">
+          </label>
+
+          <label class="field">
+            <span class="field-lbl">Приватный репозиторий</span>
+            <input id="authRepo" class="input" type="text" placeholder="food-data" required autocapitalize="none" spellcheck="false">
+          </label>
+
+          <label class="field">
+            <span class="field-lbl">Fine-grained токен (только чтение/запись этого репо)</span>
+            <div class="input-row">
+              <input id="authToken" class="input" type="password" placeholder="github_pat_..." required autocapitalize="none" spellcheck="false">
+              <button type="button" id="toggleTokenBtn" class="btn-icon" aria-label="Показать или скрыть токен">Показать</button>
+            </div>
+          </label>
+
+          <div id="authError" class="form-error" hidden></div>
+
+          <button type="submit" id="authSubmitBtn" class="btn-primary">Подключить и синхронизировать</button>
+        </form>
+
+        <details class="auth-help">
+          <summary>Как создать узкий токен за 30 секунд</summary>
+          <ol class="help-list">
+            <li>Откройте в GitHub: <strong>Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token</strong>.</li>
+            <li>В разделе <strong>Repository access</strong> выберите <strong>Only select repositories</strong> и укажите только свой приватный репозиторий данных.</li>
+            <li>В <strong>Repository permissions → Contents</strong> выберите <strong>Read and write</strong>.</li>
+            <li>Скопируйте токен и вставьте выше. На публичной странице он не сохраняется — только локально в памяти этого браузера.</li>
+          </ol>
+        </details>
+      </div>
+    </section>
+
+    <!-- Основное приложение -->
+    <div id="appView" class="app-view" hidden>
+      <header class="app-header">
+        <div class="header-left">
+          <h1 id="headerTitle" class="app-h1">Сегодня</h1>
+          <div id="headerMeta" class="app-meta">Загрузка…</div>
+        </div>
+        <div class="header-actions">
+          <button type="button" id="syncBtn" class="pill sync-pill" title="Синхронизировать с GitHub">Синк</button>
+          <button type="button" id="settingsBtn" class="pill" aria-label="Настройки">Меню</button>
+        </div>
+      </header>
+
+      <main class="app-main">
+        <section id="tabToday" class="tab-panel" aria-label="Сегодня"></section>
+        <section id="tabWeight" class="tab-panel" aria-label="Вес и динамика" hidden></section>
+        <section id="tabShop" class="tab-panel" aria-label="Закупки" hidden></section>
+      </main>
+
+      <nav class="bottom-nav" aria-label="Разделы">
+        <button type="button" class="nav-item active" data-tab="today">
+          <span class="nav-dot"></span>
+          <span>Сегодня</span>
+        </button>
+        <button type="button" class="nav-item" data-tab="weight">
+          <span class="nav-dot"></span>
+          <span>Вес</span>
+        </button>
+        <button type="button" class="nav-item" data-tab="shop">
+          <span class="nav-dot"></span>
+          <span>Закупки</span>
+        </button>
+      </nav>
+    </div>
+  </div>
+
+  <!-- Универсальное модальное окно -->
+  <div id="modalBackdrop" class="modal-backdrop" hidden>
+    <div class="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal-head">
+        <h2 id="modalTitle" class="modal-title"></h2>
+        <button type="button" id="modalCloseBtn" class="btn-mini">Закрыть</button>
+      </div>
+      <div id="modalBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
